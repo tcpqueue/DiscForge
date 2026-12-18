@@ -1,4 +1,19 @@
-# 映刻 DiscForge 0.4.1 测试报告
+# 映刻 DiscForge 0.4.2 测试报告
+
+## 文件列表中的修改时间
+
+**Windows 虚拟光驱挂载仍未通过稳定性验收。** 本轮 Windows 检查直接用映刻打开镜像，没有执行系统装载或操作实体光盘。Windows 7/8 兼容包继续标注实验性，仅在 Windows 11 上测试。
+
+0.4.1 在合成的 UDF 1.02 样本中把修改时间读成了负年份。普通文件项的时间位于字节偏移 84，扩展文件项在偏移 92，见 [ECMA-167 第四部分 14.9.13 和 14.17.14](https://ecma-international.org/wp-content/uploads/ECMA-167_3rd_edition_june_1997.pdf#page=101)。新版区分两种文件项，同时处理 UDF 的分钟偏移和 [ISO9660 目录记录的 15 分钟偏移](https://ecma-international.org/wp-content/uploads/ECMA-119_5th_edition_december_2024.pdf#page=49)。
+
+- 同一测试时间为 UTC 2024-02-29 16:05:06.123456，对应北京时间 2024-03-01 00:05:06.123456。Windows 11 上用标准包及兼容包的界面测试读取旧版 UDF 1.02 样本和新版 UDF 1.02、VAT、只读 UDF、ISO9660 样本，核对实际列表单元格显示 2024-03-01 00:05:06。
+- 在 UTC、上海、纽约和加德满都四种时区运行时间测试，覆盖闰日跨天、正负偏移、未指定时区、无效日期、Rock Ridge 修改时间和多会话旧文件保留。43 项顶层核心测试及 224 组顺序介质参数组合通过，另通过核心竞态检查。
+- 麒麟测试使用 V10 2020 x86_64、V10 SP1 2503 x86_64 和 ARM64 虚拟机。对五份固定时间镜像独立核对系统读取值 1709222706 秒，并检查三次 UDF 1.02 会话中各文件的时间。桌面自检在追加后核对新文件和保留文件的显示时间。
+- 复现时可指定空目录 DF_TIME_SAMPLES 并运行 go test -count=1 ./disc -run '^TestReopenedModification$'。Windows 桌面时间测试还需在这个目录放入旧版合成样本 legacy-UDF102.iso，文件名为“时间.txt”，修改时间为上述测试值。设置 DF_DESKTOP_TEST=1 后运行 go test -tags nomanifest -count=1 -v -run TestWindowDPI . 即可验证列表。
+
+---
+
+# 映刻 DiscForge 0.4.1 历史测试记录
 
 ## Windows 虚拟光驱挂载未通过稳定性验收
 

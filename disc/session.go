@@ -95,13 +95,20 @@ func (v *Volume) Prepare(f *os.File, start, capacity int) (err error) {
 		q, e = OpenUDFAt(r, v.Start, end)
 	}
 	check(e)
-	verifyTree(copyV.Root, q.Root, r)
+	verifyTree(copyV.Root, q, r)
 	return
 }
-func verifyTree(root, other *Node, r io.ReaderAt) {
+func verifyTree(root *Node, reopened *Volume, r io.ReaderAt) {
+	precision := time.Microsecond
+	if reopened.Format == "ISO" {
+		precision = time.Second
+	}
 	var verify func(*Node, *Node)
 	verify = func(a, b *Node) {
 		need(a.Dir == b.Dir && a.Size == b.Size && len(a.Kids) == len(b.Kids), "回读大小不符："+a.Name)
+		if a != root {
+			need(a.Time.Truncate(precision).Equal(b.Time), "回读修改时间不符："+a.Name)
+		}
 		if a.digest != nil {
 			h := sha256.New()
 			check(b.Stream(r, h))
@@ -113,7 +120,7 @@ func verifyTree(root, other *Node, r io.ReaderAt) {
 			verify(k, z)
 		}
 	}
-	verify(root, other)
+	verify(root, reopened.Root)
 }
 func (v *Volume) Save(path string) (err error) {
 	defer caught(&err)

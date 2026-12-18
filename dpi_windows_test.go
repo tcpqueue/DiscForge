@@ -1,11 +1,14 @@
 package main
 
 import (
+	"discforge/mmc"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/gen2brain/iup-go/iup"
@@ -112,4 +115,22 @@ func TestWindowDPI(t *testing.T) {
 		t.Fatal("reset or drop target")
 	}
 	t.Log("sort, range selection, select-all, navigation, modes, format, reset and drop target OK")
+	// Optional synthetic images from TestReopenedModification. Open files
+	// directly in the desktop list without attaching any system volume.
+	if dir := os.Getenv("DF_TIME_SAMPLES"); dir != "" {
+		want := time.Date(2024, 2, 29, 16, 5, 6, 0, time.UTC).Local().Format("2006-01-02 15:04:05")
+		for _, file := range []string{"date-ISO.iso", "date-UDF102.iso", "date-VAT.iso", "date-Master.iso", "legacy-UDF102.iso"} {
+			q, f, e := loadImage(filepath.Join(dir, file))
+			if e != nil {
+				t.Fatal(e)
+			}
+			replace(q, f, "", file, mmc.Status{})
+			iup.Flush()
+			if len(entries) != 1 || entries[0].cells[2] != want {
+				t.Fatalf("%s: wrong list timestamp %v", file, entries)
+			}
+			t.Logf("%s list time %s", file, entries[0].cells[2])
+		}
+		replace(blank(), nil, "", "", mmc.Status{})
+	}
 }

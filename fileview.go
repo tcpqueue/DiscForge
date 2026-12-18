@@ -49,12 +49,12 @@ func displayItem(n *disc.Node) tableEntry {
 	}
 	date := "—"
 	if !n.Time.IsZero() {
-		date = n.Time.Local().Format("2006-01-02 15:04")
+		date = n.Time.Local().Format("2006-01-02 15:04:05")
 	}
 	return tableEntry{"row-" + k, [4]string{n.Name, typ, date, mark(n)}, n.Pending()}
 }
 func listOffsets(w int) [5]int {
-	return [5]int{0, w - px(355), w - px(253), w - px(97), w}
+	return [5]int{0, w - px(381), w - px(279), w - px(97), w}
 }
 func listVisible() bool { return mode != imagesMode || imagePath != "" }
 func empty() bool       { return len(entries) == 0 || !listVisible() }

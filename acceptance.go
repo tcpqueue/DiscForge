@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Explicit offline guest check. Use only a dedicated read-only test disc.
@@ -17,9 +18,14 @@ func acceptance(dir, device string) error {
 		return e
 	}
 	var paths []string
+	sample := time.Date(2024, 2, 29, 16, 5, 6, 123456000, time.UTC)
 	for i, n := range []string{"保留.txt", "隐藏.txt", "新增.txt"} {
 		p := filepath.Join(dir, n)
 		if e := os.WriteFile(p, []byte(fmt.Sprintf("DiscForge-%d\n", i)), 0600); e != nil {
+			return e
+		}
+		when := sample.Add(time.Duration(i) * time.Hour)
+		if e := os.Chtimes(p, when, when); e != nil {
 			return e
 		}
 		paths = append(paths, p)
@@ -88,6 +94,21 @@ func acceptance(dir, device string) error {
 		if len(r.Root.Kids) != 2 || r.Root.Find("隐藏.txt") != nil || r.Root.Find("新增.txt") == nil || r.Root.Find("保留.txt") == nil {
 			return fmt.Errorf("追加目录不符")
 		}
+		// Check actual list cells, including the original file, after a second save.
+		replace(r, h, "", "镜像时间验收", mmc.Status{})
+		if len(entries) != 2 {
+			return fmt.Errorf("文件列表行数不符")
+		}
+		for _, row := range entries {
+			want := sample
+			if row.cells[0] == "新增.txt" {
+				want = want.Add(2 * time.Hour)
+			}
+			if row.cells[2] != want.Local().Format("2006-01-02 15:04:05") {
+				return fmt.Errorf("重新打开后的修改时间不符：%s %s", kind, row.cells[2])
+			}
+		}
+		fmt.Println("DF-MTIME", kind, "OK", entries[0].cells[2], entries[1].cells[2])
 		exportDir := filepath.Join(dir, kind)
 		if e = os.Mkdir(exportDir, 0700); e != nil {
 			return e

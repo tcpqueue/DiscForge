@@ -60,11 +60,11 @@ func (t *tree) rec(d *Node, name []byte, x Extent, more, rr bool) []byte {
 	}
 	both(b, 2, x.LBA)
 	both(b, 10, x.Size)
-	tm := d.Time.UTC()
-	if tm.IsZero() {
-		tm = time.Now().UTC()
+	if !d.Time.IsZero() {
+		tm := d.Time.UTC()
+		need(tm.Year() >= 1900 && tm.Year() <= 2155, "ISO9660 修改时间超出可记录范围："+d.Name)
+		copy(b[18:], []byte{byte(tm.Year() - 1900), byte(tm.Month()), byte(tm.Day()), byte(tm.Hour()), byte(tm.Minute()), byte(tm.Second()), 0})
 	}
-	copy(b[18:], []byte{byte(tm.Year() - 1900), byte(tm.Month()), byte(tm.Day()), byte(tm.Hour()), byte(tm.Minute()), byte(tm.Second()), 0})
 	dual(b, 28, 1)
 	b[32] = byte(len(name))
 	copy(b[33:], name)
@@ -265,9 +265,10 @@ func (a *writer) iso(v *Volume) {
 	a.files(v)
 	a.put(make([]byte, (end-a.pos)*B))
 }
-func rrName(r io.ReaderAt, tail []byte, depth int, budget *int) string {
+func rrInfo(r io.ReaderAt, tail []byte, depth int, budget *int, modified *time.Time) string {
 	need(depth <= 4, "Rock Ridge 目录引用超深")
 	var a string
+	nameDone := false
 	for len(tail) >= 4 {
 		n := int(tail[2])
 		if n < 4 || n > len(tail) {
@@ -275,19 +276,24 @@ func rrName(r io.ReaderAt, tail []byte, depth int, budget *int) string {
 		}
 		switch string(tail[:2]) {
 		case "NM":
-			if n >= 5 && tail[4]&6 == 0 {
+			if !nameDone && n >= 5 && tail[4]&6 == 0 {
 				need(len(a)+n-5 <= 1024, "Rock Ridge 文件名过长")
 				a += string(tail[5:n])
-				if tail[4]&1 == 0 {
-					return a
-				}
+				nameDone = tail[4]&1 == 0
+			}
+		case "TF":
+			if ts := rrModified(tail[:n]); !ts.IsZero() {
+				*modified = ts
 			}
 		case "CE":
 			if n >= 28 {
 				off, size := u(tail, 12), u(tail, 20)
 				*budget -= off + size + 64
 				need(off < B && size > 0 && size <= 65536 && *budget >= 0, "目录延续区异常")
-				a += rrName(r, read(r, u(tail, 4), off+size)[off:], depth+1, budget)
+				extra := rrInfo(r, read(r, u(tail, 4), off+size)[off:], depth+1, budget, modified)
+				if !nameDone {
+					a += extra
+				}
 				need(len(a) <= 1024, "Rock Ridge 文件名过长")
 			}
 		case "ST":
@@ -323,6 +329,7 @@ func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
 	if j {
 		v.Label = strings.TrimSpace(text(desc[40:72]))
 	}
+	v.Root.Time = isoTime(desc[174:181])
 	v.End = u(desc, 80)
 	if v.End <= start {
 		v.End += start
@@ -352,10 +359,11 @@ func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
 				continue
 			}
 			a := string(name)
+			modified := isoTime(q[18:25])
 			if j {
 				a = text(name)
 			} else {
-				if long := rrName(r, q[33+z+(1-z%2):], 0, &budget); long != "" {
+				if long := rrInfo(r, q[33+z+(1-z%2):], 0, &budget, &modified); long != "" {
 					a = long
 				} else {
 					a = strings.TrimSuffix(a, ";1")
@@ -363,7 +371,7 @@ func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
 			}
 			budget -= 256 + len(a)
 			need(budget >= 0 && (u(q, 10) == 0 || u(q, 2)+blocks(u(q, 10)) <= v.End), "ISO 文件区域越界或目录过大")
-			k := &Node{Name: a, Dir: q[25]&2 != 0, Time: time.Date(1900+int(q[18]), time.Month(q[19]), int(q[20]), int(q[21]), int(q[22]), int(q[23]), 0, time.UTC)}
+			k := &Node{Name: a, Dir: q[25]&2 != 0, Time: modified}
 			if last != nil {
 				need(last.Name == a && !k.Dir, "分段文件记录不连续")
 				k = last

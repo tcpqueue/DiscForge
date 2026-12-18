@@ -95,12 +95,16 @@ func ds(b []byte, a string) {
 }
 func stamp(b []byte, t time.Time) {
 	if t.IsZero() {
-		t = time.Now()
+		copy(b[:12], make([]byte, 12))
+		return
 	}
 	t = t.UTC()
+	need(t.Year() >= 1 && t.Year() <= 9999, "UDF 时间超出可记录范围")
 	s(b, 0, 4096)
 	s(b, 2, t.Year())
 	copy(b[4:], []byte{byte(t.Month()), byte(t.Day()), byte(t.Hour()), byte(t.Minute()), byte(t.Second())})
+	micros := t.Nanosecond() / 1000
+	b[9], b[10], b[11] = byte(micros/10000), byte(micros/100%100), byte(micros%100)
 }
 func reg(b []byte, name string) {
 	copy(b[1:], name)
@@ -380,8 +384,7 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err err
 		}
 		need(q[27] == 4 || q[27] == 5, "不支持特殊文件")
 		n.Dir = q[27] == 4
-		z := q[92:]
-		n.Time = time.Date(h(z, 2), time.Month(z[4]), int(z[5]), int(z[6]), int(z[7]), int(z[8]), 0, time.UTC)
+		n.Time = udfModified(q)
 		if !n.Dir {
 			v.payload(r, q, n)
 			return

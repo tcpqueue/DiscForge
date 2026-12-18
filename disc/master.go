@@ -113,7 +113,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 	check(f.Sync())
 	qv, e := OpenUDF(f, end)
 	check(e)
-	verifyTree(c.Root, qv.Root, io.ReaderAt(f))
+	verifyTree(c.Root, qv, io.ReaderAt(f))
 	check(f.Close())
 	ok = true
 	return

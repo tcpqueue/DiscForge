@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestMasteredSessions(t *testing.T) {
@@ -20,6 +21,10 @@ func TestMasteredSessions(t *testing.T) {
 	for i, st := range starts {
 		file := filepath.Join(dir, fmt.Sprintf("test%d.txt", i))
 		if err := os.WriteFile(file, []byte(fmt.Sprintf("sample%d", i)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		when := sampleModified.Add(time.Duration(i) * time.Hour)
+		if err := os.Chtimes(file, when, when); err != nil {
 			t.Fatal(err)
 		}
 		if _, e := v.Root.Add(file); e != nil {
@@ -57,7 +62,7 @@ func TestMasteredSessions(t *testing.T) {
 		for j := 0; j <= i; j++ {
 			var buf bytes.Buffer
 			n := v.Root.Find(fmt.Sprintf("test%d.txt", j))
-			if n == nil || n.Stream(r, &buf) != nil || buf.String() != fmt.Sprintf("sample%d", j) {
+			if n == nil || !n.Time.Equal(sampleModified.Add(time.Duration(j)*time.Hour)) || n.Stream(r, &buf) != nil || buf.String() != fmt.Sprintf("sample%d", j) {
 				t.Fatal(i, j)
 			}
 		}

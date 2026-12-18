@@ -95,7 +95,7 @@ type Volume struct {
 }
 
 func New(format, label string) *Volume {
-	return &Volume{Root: &Node{Dir: true}, Format: format, Label: label}
+	return &Volume{Root: &Node{Dir: true, Time: time.Now()}, Format: format, Label: label}
 }
 func (n *Node) Find(name string) *Node {
 	for _, k := range n.Kids {
@@ -255,6 +255,13 @@ func (n *Node) Export(r io.ReaderAt, dst string) (err error) {
 		}
 		check(e)
 		check(ce)
+	}
+	// Transfer projects stage the exported copies as their new sources.
+	// Set directory times last, after creating their children.
+	if !n.Time.IsZero() {
+		if e := os.Chtimes(p, time.Time{}, n.Time); e != nil {
+			return fmt.Errorf("已复制 %s，无法保留修改时间：%w", n.Name, e)
+		}
 	}
 	return
 }
