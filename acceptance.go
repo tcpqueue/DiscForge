@@ -33,9 +33,9 @@ func acceptance(dir, device string) error {
 		for i := 0; i < 4; i++ {
 			iup.LoopStep()
 		}
-		files.SetAttribute("VALUE", "++")
+		selectAll()
 		if len(selectedNodes()) != 2 {
-			return fmt.Errorf("多选失败 %q", val(files))
+			return fmt.Errorf("多选失败")
 		}
 		remember(snapshotNow())
 		v.Root.Remove("隐藏.txt")

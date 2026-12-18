@@ -18,18 +18,18 @@ import (
 
 type H = iup.Ihandle
 
-const title = "光盘工坊  ·  DiscForge"
+const title = "光盘工坊 - DiscForge"
 
 var (
-	win, body, drive, format, label, files, crumb, summary, source, footer, details, speed, seal, eject, bar H
-	vol                                                                                                      = blank()
-	stack                                                                                                    = []*disc.Node{vol.Root}
-	medium                                                                                                   mmc.Status
-	dev                                                                                                      string
-	reader                                                                                                   io.Closer
-	changed, busy                                                                                            bool
-	jobs                                                                                                     = make(chan func(), 100)
-	last                                                                                                     time.Time
+	win, body, drive, format, label, files, crumb, summary, footer, bar H
+	vol                                                                 = blank()
+	stack                                                               = []*disc.Node{vol.Root}
+	medium                                                              mmc.Status
+	dev                                                                 string
+	reader                                                              io.Closer
+	changed, busy                                                       bool
+	jobs                                                                = make(chan func(), 100)
+	last                                                                time.Time
 )
 
 func at() *disc.Node        { return stack[len(stack)-1] }
@@ -39,13 +39,18 @@ func notify(s string) {
 	if logFile != nil {
 		fmt.Fprintln(logFile, time.Now().Format(time.RFC3339), s)
 	}
-	footer.SetAttribute("FGCOLOR", "40 72 92")
+	footer.SetAttribute("FGCOLOR", muted)
 	if strings.Contains(s, "\n") {
-		details.SetAttribute("APPEND", s)
+		journal.WriteString(s + "\n")
 		s = strings.Split(s, "\n")[0]
 	}
-	footer.SetAttribute("TITLE", s)
-	details.SetAttribute("APPEND", time.Now().Format("15:04:05")+"   "+s)
+	if !busy && (s == "操作完成" || s == medium.String()) {
+		footer.SetAttribute("TITLE", "")
+	} else {
+		footer.SetAttribute("TITLE", s)
+	}
+	journal.WriteString(time.Now().Format("15:04:05") + "   " + s + "\n")
+	footer.SetAttribute("TIP", s)
 	last = time.Now()
 }
 func post(s string) { jobs <- func() { notify(s) } }
@@ -107,14 +112,14 @@ func pathDialog(kind, name string) string {
 	return val(f)
 }
 
-const imageChoice = "生成 / 追加镜像…"
+const imageChoice = "保存为镜像文件"
 
 func pick() string {
-	s := drive.GetAttribute("VALUESTRING")
-	if s == imageChoice {
-		return ""
+	i := drive.GetInt("VALUE") - 1
+	if i >= 0 && i < len(known) {
+		return known[i]
 	}
-	return s
+	return ""
 }
 func drives() { setDrives(mmc.Drives()); previousFailed = ""; nextPoll = time.Time{} }
 
@@ -127,7 +132,7 @@ func setDrives(a []string) {
 	sel := 1
 	drive.SetAttribute("REMOVEITEM", "ALL")
 	for i, p := range a {
-		drive.SetAttribute(strconv.Itoa(i+1), p)
+		drive.SetAttribute(strconv.Itoa(i+1), fmt.Sprintf("光驱 %d    %s", i+1, p))
 		if p == old {
 			sel = i + 1
 		}
@@ -149,8 +154,8 @@ func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 	dev = path
 	medium = s
 	stack = []*disc.Node{q.Root}
-	seal.SetAttribute("VALUE", "OFF")
-	source.SetAttribute("TITLE", name)
+	prefs.seal = false
+	sourceName = name
 	label.SetAttribute("VALUE", q.Label)
 	if q.Format == "UDF" {
 		format.SetAttribute("VALUE", "2")
@@ -181,7 +186,7 @@ func size(n int) string {
 	return fmt.Sprintf("%.2f MiB", float64(n)/(1<<20))
 }
 func refresh() {
-	path := "光盘根目录"
+	path := "根目录"
 	for _, n := range stack[1:] {
 		path += "  /  " + n.Name
 	}
@@ -197,62 +202,9 @@ func refresh() {
 			}
 		}
 	})
-	text := fmt.Sprintf("共 %d 个文件    %s     ｜     新增 %s", count, size(total), size(pending))
-	used := vol.End * disc.B
-	capacity := 2295104 * disc.B
-	if dev != "" {
-		used = medium.Next * disc.B
-		if used == 0 {
-			used = medium.End * disc.B
-		}
-		capacity = used + medium.Free*disc.B
-	}
-	if dev == "" {
-		text += "    ｜    参考 DVD 容量 "
-	} else {
-		text += "    ｜    容量 "
-	}
-	text += size(used) + " + " + size(pending) + " / " + size(capacity)
-	color := "35 92 128"
-	fraction := float64(0)
-	if capacity > 0 {
-		fraction = float64(used+pending) / float64(capacity)
-	}
-	if used+pending > capacity {
-		color = "186 40 32"
-		fraction = 1
-		text += "   超出容量"
-	}
-	if changed {
-		text += "   • 未写入"
-	}
-	summary.SetAttribute("TITLE", text).SetAttribute("FGCOLOR", color)
-	bar.SetAttribute("VALUE", fmt.Sprintf("%.4f", fraction))
-	undoButton.SetAttribute("ACTIVE", map[bool]string{true: "YES", false: "NO"}[len(historyEdits) > 0])
-	note := ""
-	if medium.Unformatted {
-		note = "盘片尚未格式化。可在光驱工具中初始化可擦写盘。"
-	} else if vol.Partial {
-		note = "仅部分目录可读，请在光驱工具中合并挂载目录，或浏览其他轨道。"
-	} else if dev != "" && medium.Open {
-		note = "末次会话未关闭，请先导出备份。可在光驱工具中检查修复条件。"
-	} else if !vol.Writable() || vol.Mixed {
-		note = "此目录仅供读取，请导出全部或转存到新盘。"
-	} else if dev != "" && medium.Writable() != nil {
-		note = "此盘当前不能追加，可导出或转存。"
-	} else if vol.Format == "UDF" && vol.End > 0 {
-		note = "UDF 虚拟分区，追加前请备份并确认盘片已正常关闭。"
-	}
-	hint.SetAttribute("TITLE", note)
-	hint.SetAttribute("VISIBLE", map[bool]string{true: "YES", false: "NO"}[note != ""])
-	hint.SetAttribute("FLOATING", map[bool]string{true: "NO", false: "YES"}[note != ""])
-	iup.Refresh(win)
-	if vol.End > 0 {
-		format.SetAttribute("ACTIVE", "NO")
-	} else {
-		format.SetAttribute("ACTIVE", "YES")
-	}
+	updateWorkspace(count, total, pending)
 }
+
 func openImage(p string) {
 	if p == "" {
 		return
@@ -276,6 +228,7 @@ func openImage(p string) {
 	}, func() {
 		replace(q, f, "", "镜像   "+p, mmc.Status{})
 		imagePath = p
+		mode = imagesMode
 		watching = false
 		drive.SetAttribute("VALUE", len(known)+1)
 	})
@@ -330,7 +283,15 @@ func readDrive() {
 			}
 		}
 		return nil
-	}, func() { replace(q, d, p, p+"   "+m.String(), m); notify(m.Report()) })
+	}, func() {
+		if m.State != 0 && m.Writable() != nil {
+			mode = copyMode
+		} else if mode == imagesMode {
+			mode = dataMode
+		}
+		replace(q, d, p, p+"   "+m.String(), m)
+		notify(m.Report())
+	})
 }
 
 func syncInput() {
@@ -414,10 +375,11 @@ func export(all, transfer bool) {
 					}
 				}
 			}
+			mode = dataMode
 			watching = false
 			replace(q, nil, "", "转存副本   "+dir, mmc.Status{})
 			changed = true
-			message("已转存至 " + dir + "。请换空白 DVD+R，选择目标光驱后直接点“写入光盘”。")
+			message("已转存至 " + dir + "。请换空白 DVD+R，选择目标光驱后点击“开始刻录”。")
 		}
 		notify("已导出至 " + dir)
 		if !transfer {
@@ -493,15 +455,15 @@ func burn() {
 		message("请添加文件")
 		return
 	}
-	final := val(seal) == "ON"
-	after := val(eject) == "ON"
-	rate := []int{0, 0, -1, -2, 2, 4, 8, 16}[speed.GetInt("VALUE")]
-	check := val(verify) == "ON"
+	final := prefs.seal
+	after := prefs.eject
+	rate := []int{0, -1, -2, 2, 4, 8, 16}[prefs.rate]
+	check := prefs.verify
 	verifyText := "关闭"
 	if check {
 		verifyText = "开启"
 	}
-	msg := fmt.Sprintf("目标 %s     格式 %s     卷标 %s\n\n%s\n速度 %s     回读校验 %s\n\n实验性写入尚未经实盘验证，请只用已备份的测试盘。写入不可撤销，隐藏不释放空间。", p, vol.Format, vol.Label, summary.GetAttribute("TITLE"), speed.GetAttribute("VALUESTRING"), verifyText)
+	msg := fmt.Sprintf("目标 %s     格式 %s     卷标 %s\n\n%s\n速度 %s     回读校验 %s\n\n实验性写入尚未经实盘验证，请只用已备份的测试盘。写入不可撤销，隐藏不释放空间。", p, vol.Format, vol.Label, summary.GetAttribute("TITLE"), rates[prefs.rate], verifyText)
 	if medium.Random() {
 		if final {
 			message("可擦写盘请取消封盘。")
@@ -611,7 +573,7 @@ func burn() {
 	})
 }
 func diagnose() {
-	t := source.GetAttribute("TITLE") + "\n" + vol.Format + "   " + vol.Label
+	t := sourceName + "\n" + vol.Format + "   " + vol.Label
 	if dev != "" {
 		t += "\n" + medium.Report()
 		if e := medium.Writable(); e != nil {
@@ -623,97 +585,14 @@ func diagnose() {
 	}
 	review("项目信息", t, false)
 }
-func buildUI() {
-	drive = combo().SetAttribute("VISIBLECOLUMNS", "11")
-	drives()
-	format = combo("ISO9660 + Joliet", "UDF 2.01 VAT").SetAttribute("VISIBLECOLUMNS", "12")
-	label = iup.Text().SetAttributes("VISIBLECOLUMNS=13").SetAttribute("VALUE", today())
-	speed = combo("自动速度", "最低速", "最高速", "2x", "4x", "8x", "16x")
-	seal = iup.Toggle("封盘")
-	eject = iup.Toggle("完成后弹出").SetAttribute("VALUE", "ON")
-	files = iup.List().SetAttributes("MULTIPLE=YES,EXPAND=YES,VISIBLELINES=4,SHOWDROPDOWN=NO,SPACING=5,CANFOCUS=YES")
-	files.SetCallback("DBLCLICK_CB", iup.DblclickFunc(func(_ H, i int, _ string) int {
-		if !busy && i > 0 && i <= len(rows) {
-			n := rows[i-1]
-			if n.Dir {
-				stack = append(stack, n)
-				refresh()
-			} else {
-				message(n.Name + "\n" + size(n.Size) + "\n" + n.Source)
-			}
-		}
-		return iup.DEFAULT
-	}))
-	crumb = iup.Label("").SetAttribute("EXPAND", "HORIZONTAL")
-	summary = iup.Label("").SetAttribute("EXPAND", "HORIZONTAL")
-	source = iup.Label("新建项目").SetAttributes("EXPAND=HORIZONTAL,FGCOLOR=\"30 86 132\",ELLIPSIS=YES")
-	footer = iup.Label("就绪").SetAttributes("EXPAND=HORIZONTAL,ELLIPSIS=YES")
-	details = iup.Text().SetAttributes("READONLY=YES,MULTILINE=YES,VISIBLELINES=4,FLOATING=YES,VISIBLE=NO,EXPAND=HORIZONTAL,SCROLLBAR=VERTICAL")
-	bar = iup.ProgressBar().SetAttributes("EXPAND=HORIZONTAL,RASTERSIZE=x7")
-	header := row(iup.Label("光盘工坊").SetAttribute("FONTSTYLE", "Bold").SetAttribute("FONTSIZE", "17"), iup.Fill(), drive, btn("刷新", drives), btn("读取光盘", readDrive), btn("弹出", func() {
-		p := pick()
-		d, e := mmc.Open(p, false)
-		if e == nil {
-			defer d.Close()
-			e = d.Eject()
-		}
-		if e != nil {
-			message(e.Error())
-		}
-	}))
-	actions := row(btn("新建项目", newProject), btn("打开镜像…", chooseImage), btn("项目信息", diagnose), btn("光驱工具…", manage), btn("恢复长文件名", recoverNames), iup.Fill(), btn("导出全部", func() { export(true, false) }), btn("转存到新盘", func() { export(true, true) }))
-	undoButton = btn("撤销", undoEdit)
-	toolbar := row(btn("上一级", up), crumb, btn("添加文件…", pickFiles), btn("添加目录…", func() { addPaths(dest(), []string{pathDialog("DIR", "添加文件夹")}) }), btn("新建目录", folder), btn("不刻录所选", func() { editSelection(false) }), btn("隐藏", func() { editSelection(true) }), undoButton)
-	target = iup.Label("").SetAttributes("EXPAND=HORIZONTAL,ELLIPSIS=YES")
-	hint = iup.Label("").SetAttributes("EXPAND=HORIZONTAL,FGCOLOR=\"172 80 8\",ELLIPSIS=YES")
-	columns := row(btn("名称 ↕", sortBy(0)), btn("大小 ↕", sortBy(1)), btn("修改时间 ↕", sortBy(2)), btn("说明 ↕", sortBy(3)), iup.Fill(), btn("全选", func() { files.SetAttribute("VALUE", strings.Repeat("+", len(rows))); showTarget() }), btn("导出选中", func() { export(false, false) }))
-	verify = iup.Toggle("回读校验").SetAttribute("VALUE", "ON")
-	more = iup.Toggle("详细日志")
-	more.SetCallback("VALUECHANGED_CB", iup.ValueChangedFunc(func(H) int {
-		on := val(more) == "ON"
-		if on {
-			details.SetAttributes("FLOATING=NO,VISIBLE=YES")
-		} else {
-			details.SetAttributes("FLOATING=YES,VISIBLE=NO")
-		}
-		iup.Refresh(win)
-		return iup.DEFAULT
-	}))
-	bottom := row(iup.Label("卷标"), label, format, speed.SetAttribute("VISIBLECOLUMNS", "7"), seal, verify, eject, iup.Fill(), btn("保存镜像…", save), btn("写入光盘…", burn).SetAttribute("FONTSTYLE", "Bold"))
-	body = iup.Vbox(header, actions, source, hint, iup.Label("").SetAttribute("SEPARATOR", "HORIZONTAL"), toolbar, columns, files, target, summary, bar, bottom).SetAttributes("MARGIN=0x0,GAP=7")
-
-	win = iup.Dialog(iup.Vbox(body, row(footer, more), details).SetAttributes("MARGIN=15x12,GAP=8")).SetAttribute("TITLE", title).SetAttributes("RASTERSIZE=1110x700,MINSIZE=1000x610,RESIZE=YES")
-	iup.SetHandle("main", win)
-	win.SetCallback("CLOSE_CB", iup.CloseFunc(func(H) int {
-		if busy {
-			message("任务执行中，请等待完成再关闭窗口。")
-			return iup.IGNORE
-		}
-		if !resetOK() {
-			return iup.IGNORE
-		}
-		return iup.CLOSE
-	}))
-	wireList()
-	drive.SetCallback("VALUECHANGED_CB", iup.ValueChangedFunc(func(H) int {
-		if !busy {
-			if drive.GetAttribute("VALUESTRING") == imageChoice {
-				watching = false
-				if changed {
-					save()
-				} else {
-					chooseImage()
-				}
-			} else if !changed && pick() != "" {
-				readDrive()
-			}
-		}
-		return iup.DEFAULT
-	}))
-
-	refresh()
-}
 func main() {
+	// The SP1 GTK file chooser looks up XDG_CURRENT_DESKTOP unconditionally.
+	// Keep real desktop identities, and set a neutral fallback for bare X sessions.
+	if runtime.GOOS == "linux" {
+		if _, ok := os.LookupEnv("XDG_CURRENT_DESKTOP"); !ok {
+			os.Setenv("XDG_CURRENT_DESKTOP", "X-Generic")
+		}
+	}
 	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") != "" && os.Getenv("GDK_BACKEND") == "" {
 		os.Setenv("GDK_BACKEND", "x11")
 	}
@@ -725,6 +604,11 @@ func main() {
 	defer releaseMounted()
 	iup.SetGlobal("UTF8MODE", "YES")
 	iup.SetGlobal("UTF8MODE_FILE", "YES")
+	if runtime.GOOS == "windows" {
+		iup.SetGlobal("DEFAULTFONT", "Microsoft YaHei UI, 10")
+	} else {
+		iup.SetGlobal("DEFAULTFONT", "Sans, 10")
+	}
 	initLog()
 	if logFile != nil {
 		defer logFile.Close()
@@ -732,6 +616,8 @@ func main() {
 	watching = len(os.Args) == 1
 	buildUI()
 	iup.ShowXY(win, iup.CENTER, iup.CENTER)
+	iup.SetFocus(files)
+	refresh()
 	iup.BindFileDrag(files, dragFile)
 	defer func() {
 		for _, p := range staged {
@@ -747,6 +633,10 @@ func main() {
 			fn()
 		default:
 			poll()
+			if !busy && !last.IsZero() && time.Since(last) > 7*time.Second {
+				footer.SetAttribute("TITLE", "")
+				last = time.Time{}
+			}
 			if busy && time.Since(last) > 90*time.Second {
 				footer.SetAttribute("FGCOLOR", "190 45 30").SetAttribute("TITLE", "超过 90 秒没有进度，请检查光驱，写入期间请勿拔线。")
 			}

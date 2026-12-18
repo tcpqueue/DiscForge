@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-var target, verify, hint, more, undoButton H
+var target, hint, undoButton H
 var imagePath string
 var rows []*disc.Node
 var sorting int
@@ -62,26 +62,24 @@ func today() string       { return "光盘" + time.Now().Format("20060102") }
 func blank() *disc.Volume { return disc.New("ISO", today()) }
 func newProject() {
 	if resetOK() {
+		mode = dataMode
 		watching = false
+		drive.SetAttribute("VALUE", len(known)+1)
 		replace(blank(), nil, "", "新建项目", mmc.Status{})
 	}
 }
 func selectedNodes() (out []*disc.Node) {
-	for i, c := range val(files) {
-		if c == '+' && i < len(rows) {
+	if !listVisible() {
+		return
+	}
+	for i, v := range selection {
+		if v && i < len(rows) {
 			out = append(out, rows[i])
 		}
 	}
 	return
 }
-func selectIndex(i int) {
-	if i < 0 || i >= len(rows) {
-		return
-	}
-	files.SetAttribute("VALUE", strings.Repeat("-", i)+"+"+strings.Repeat("-", len(rows)-i-1))
-	files.SetAttribute("TOPITEM", i+1)
-	showTarget()
-}
+func selectIndex(i int) { chooseRow(i, false, false) }
 func dest() *disc.Node {
 	if list := selectedNodes(); len(list) == 1 && list[0].Dir {
 		return list[0]
@@ -89,15 +87,25 @@ func dest() *disc.Node {
 	return at()
 }
 func showTarget() {
+	defer updatePrimary()
 	if rendering || busy {
 		return
 	}
-	to := "当前目录"
-	if n := dest(); n != at() {
-		to = n.Name
+	a := selectedNodes()
+	s := ""
+	if len(a) > 0 {
+		s = fmt.Sprintf("已选 %d 项", len(a))
 	}
-	target.SetAttribute("TITLE", fmt.Sprintf("已选 %d 项    ｜    新文件放到  %s", len(selectedNodes()), to))
+	if len(a) == 1 && a[0].Dir && mode != copyMode {
+		s = "添加到 " + a[0].Name
+	}
+	target.SetAttribute("TITLE", s)
+	if exportButton != 0 {
+		enable(exportButton, len(a) > 0)
+		enable(removeButton, len(a) > 0)
+	}
 }
+
 func mark(n *disc.Node) string {
 	switch {
 	case n.Mounted:
@@ -114,11 +122,29 @@ func mark(n *disc.Node) string {
 	return "已存储"
 }
 func sortBy(field int) func() {
-	return func() { reverse = field == sorting && !reverse; sorting = field; refresh() }
+	return func() {
+		old := selectedNodes()
+		reverse = field == sorting && !reverse
+		sorting = field
+		renderFiles()
+		keep := map[*disc.Node]bool{}
+		for _, n := range old {
+			keep[n] = true
+		}
+		for i, v := range rows {
+			if keep[v] {
+				selection[i] = true
+				cursor = i
+				anchor = i
+			}
+		}
+		showTarget()
+		redraw()
+	}
 }
 func renderFiles() {
 	rendering = true
-	files.SetAttribute("REMOVEITEM", "ALL")
+
 	rows = append([]*disc.Node(nil), at().Kids...)
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
@@ -145,19 +171,15 @@ func renderFiles() {
 		}
 		return strings.ToLower(a.Name) < strings.ToLower(b.Name)
 	})
+	entries = make([]tableEntry, len(rows))
 	for i, n := range rows {
-		typ := size(n.Size)
-		name := n.Name
-		if n.Dir {
-			typ = "文件夹"
-			name += " /"
-		}
-		date := ""
-		if !n.Time.IsZero() {
-			date = n.Time.Local().Format("2006-01-02 15:04")
-		}
-		files.SetAttribute(fmt.Sprint(i+1), "  "+name+"       ·       "+typ+"       ·       "+date+"       ·       "+mark(n))
+		entries[i] = displayItem(n)
 	}
+	selection = make([]bool, len(rows))
+	cursor, anchor, hover, offset = -1, -1, -1, 0
+	insideDrop = false
+	holdSelection = false
+	fitTable()
 	rendering = false
 	showTarget()
 }
@@ -279,37 +301,13 @@ func up() {
 		stack = stack[:len(stack)-1]
 		refresh()
 	} else {
-		files.SetAttribute("VALUE", strings.Repeat("-", len(rows)))
+		clearSelection()
+		redraw()
 		showTarget()
 	}
 }
 func wireList() {
-	files.SetCallback("VALUECHANGED_CB", iup.ValueChangedFunc(func(H) int { showTarget(); return iup.DEFAULT }))
-	files.SetCallback("K_ANY", iup.KAnyFunc(func(_ H, c int) int {
-		if !busy && c == iup.K_DEL {
-			editSelection(false)
-			return iup.IGNORE
-		}
-		return iup.DEFAULT
-	}))
-	files.SetCallback("BUTTON_CB", iup.ButtonFunc(func(h H, b, down, x, y int, _ string) int {
-		if b != iup.BUTTON3 || down == 0 || busy {
-			return iup.DEFAULT
-		}
-		i := iup.ConvertXYToPos(h, x, y) - 1
-		if i >= 0 && i < len(rows) {
-			if v := val(files); i >= len(v) || v[i] != '+' {
-				selectIndex(i)
-			}
-		}
-		item := func(name string, fn func()) H {
-			return iup.Item(name).SetCallback("ACTION", iup.ActionFunc(func(H) int { jobs <- fn; return iup.DEFAULT }))
-		}
-		m := iup.Menu(item("复制到电脑…", func() { export(false, false) }), item("不刻录所选", func() { editSelection(false) }), item("隐藏所选", func() { editSelection(true) }), item("新建目录…", folder))
-		defer m.Destroy()
-		iup.Popup(m, iup.MOUSEPOS, iup.MOUSEPOS)
-		return iup.IGNORE
-	}))
+
 	var drops []string
 	drop := iup.DropFilesFunc(func(h H, p string, left, x, y int) int {
 		if busy {
@@ -319,13 +317,19 @@ func wireList() {
 		if left == 0 {
 			d := at()
 			if h == files {
-				if i := iup.ConvertXYToPos(files, x, y) - 1; i >= 0 && i < len(rows) && rows[i].Dir {
+				if i := rowAt(y); i >= 0 && i < len(rows) && rows[i].Dir {
 					d = rows[i]
 				}
 			}
 			a := drops
 			drops = nil
-			addPaths(d, a)
+			if mode == imagesMode && !listVisible() {
+				if len(a) == 1 && resetOK() {
+					openImage(a[0])
+				}
+			} else if mode != copyMode {
+				addPaths(d, a)
+			}
 		}
 		return iup.DEFAULT
 	})

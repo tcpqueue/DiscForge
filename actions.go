@@ -27,7 +27,7 @@ func manage() {
 	if runtime.GOOS != "linux" {
 		sessionButton.SetAttributes("FLOATING=YES,VISIBLE=NO")
 	}
-	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("浏览其他轨道"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action("擦除 / 格式化可擦写盘"), action("取消")).SetAttributes("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL")
+	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("浏览其他轨道"), action("恢复长文件名"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action("擦除 / 格式化可擦写盘"), action("取消")).SetAttributes("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL")
 	dlg = iup.Dialog(box)
 	dlg.SetAttribute("TITLE", "光驱工具")
 	defer dlg.Destroy()
@@ -41,6 +41,9 @@ func manage() {
 	case "按首个 UDF 会话挂载…":
 		var q string
 		task("等待系统授权并只读挂载首个 UDF 会话…", func() error { var e error; q, e = sessionUDF(p); return e }, func() { openFolder(q); notify("已挂载，可选择读出挂载目录并合并") })
+		return
+	case "恢复长文件名":
+		recoverNames()
 		return
 	case "浏览其他轨道":
 		history()
@@ -214,7 +217,7 @@ func smokeCheck() error {
 		return e
 	}
 	refresh()
-	if files.GetInt("COUNT") != 1 {
+	if len(entries) != 1 {
 		return fmt.Errorf("文件列表测试失败")
 	}
 	for i, kind := range []string{"ISO", "UDF"} {
@@ -256,7 +259,7 @@ var polling bool
 var previousFailed string
 
 func poll() {
-	if busy || polling || !watching || time.Now().Before(nextPoll) {
+	if busy || polling || !watching || mode == imagesMode || time.Now().Before(nextPoll) {
 		return
 	}
 	p := pick()

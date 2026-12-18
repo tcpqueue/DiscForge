@@ -295,11 +295,11 @@ static int gtkFileDlgPopup(Ihandle* ih, int x, int y)
   }
 
 #if GTK_CHECK_VERSION(3, 10, 0)
-  ok = "_OK";
-  cancel = "_Cancel";
-  save = "_Save";
-  open = "_Open";
-  help = "_Help";
+  ok = "确定";
+  cancel = "取消";
+  save = "保存";
+  open = "打开";
+  help = "帮助";
 #else
   ok = GTK_STOCK_OK;
   cancel = GTK_STOCK_CANCEL;
@@ -482,11 +482,15 @@ static int gtkFileDlgPopup(Ihandle* ih, int x, int y)
     }
   }
   
+  gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_OK);
+  gtk_window_set_default_size(GTK_WINDOW(dialog), 760, 480);
   /* initialize the widget */
   gtk_widget_realize(GTK_WIDGET(dialog));
   
   ih->handle = GTK_WIDGET(dialog);
   iupDialogUpdatePosition(ih);
+  if (x == IUP_CENTERPARENT && y == IUP_CENTERPARENT)
+    gtk_window_set_position(GTK_WINDOW(dialog), GTK_WIN_POS_CENTER_ON_PARENT);
   ih->handle = NULL;  /* reset handle */
 
   do 
