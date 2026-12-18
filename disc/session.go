@@ -34,6 +34,9 @@ func (v *Volume) Clone() *Volume {
 	var clone func(*Node) *Node
 	clone = func(n *Node) *Node {
 		k := *n
+		if n.Original != nil {
+			k.Original = clone(n.Original)
+		}
 		k.parent = nil
 		k.Kids = nil
 		k.Ext = append([]Extent{}, n.Ext...)
@@ -111,7 +114,11 @@ func (v *Volume) Save(path string) (err error) {
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	start := (v.End + 15) &^ 15
-	check(v.Prepare(tmp, start, 2295104))
+	capacity := 2295104
+	if v.Format == "ISO" {
+		capacity = 2147483647
+	}
+	check(v.Prepare(tmp, start, capacity))
 	_, e = tmp.Seek(0, 0)
 	check(e)
 	out, e := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644)
@@ -140,12 +147,12 @@ func (v *Volume) Save(path string) (err error) {
 	ok = true
 	return
 }
-func (v *Volume) Writable() bool { return v.v == nil || (!v.v.plain && !v.v.protected) }
+func (v *Volume) Writable() bool { return !v.Mixed && (v.v == nil || (!v.v.plain && !v.v.protected)) }
 func (n *Node) Folder(a string) error {
-	if !valid(a) || n.Find(a) != nil || len(wide(a)) > 206 || len(a) > 248 {
+	if !valid(a) || n.Find(a) != nil || len(wide(a)) > 206 || len(a) > 255 {
 		return fmt.Errorf("名称无效、过长或已存在")
 	}
-	n.Kids = append(n.Kids, &Node{Dir: true, Name: a, Time: time.Now()})
+	n.Kids = append(n.Kids, &Node{Dir: true, NewDir: true, Name: a, Time: time.Now()})
 	return nil
 }
 
@@ -157,19 +164,26 @@ func (v *Volume) Recover(old []*Volume) int {
 	for _, q := range old {
 		q.Root.Walk(func(n *Node) {
 			if !n.Dir && n.Size > 0 && len(n.Ext) > 0 && valid(n.Name) && !short.MatchString(n.Name) {
-				names[key(n)] = n.Name
+				if last, ok := names[key(n)]; ok && last != n.Name {
+					names[key(n)] = ""
+				} else {
+					names[key(n)] = n.Name
+				}
 			}
 		})
 	}
 	count := 0
 	v.Root.Walk(func(d *Node) {
 		for _, n := range d.Kids {
+			if n.Dir || n.Source != "" {
+				continue
+			}
 			if short.MatchString(n.Name) {
-				if a := names[key(n)]; a != "" && d.Find(a) == nil {
+				if a := names[key(n)]; a != "" && len(wide(a)) <= 206 && len(a) <= 255 && d.Find(a) == nil {
 					n.Name = a
 					count++
 				}
-			} else if strings.HasSuffix(n.Name, ";1") && d.Find(strings.TrimSuffix(n.Name, ";1")) == nil {
+			} else if strings.HasSuffix(n.Name, ";1") && valid(strings.TrimSuffix(n.Name, ";1")) && d.Find(strings.TrimSuffix(n.Name, ";1")) == nil {
 				n.Name = strings.TrimSuffix(n.Name, ";1")
 				count++
 			}
@@ -211,7 +225,9 @@ func ScanSessions(r io.ReaderAt, starts []int) (hasISO, hasUDF bool, err error) 
 	return
 }
 func (v *Volume) MergeOther(other *Volume) {
+	v.Mixed = true
 	for _, k := range other.Root.Kids {
+		k.Other = true
 		if v.Root.Find(k.Name) == nil {
 			v.Root.Kids = append(v.Root.Kids, k)
 		} else {

@@ -90,7 +90,15 @@ func (t *tree) rec(d *Node, name []byte, x Extent, more, rr bool) []byte {
 		both(px, 12, links)
 		b = append(b, px...)
 		if name[0] > 1 {
-			nm := append([]byte{'N', 'M', byte(5 + len(d.Name)), 1, 0}, d.Name...)
+			nm := []byte{}
+			str := d.Name
+			for len(str) > 250 {
+				nm = append(nm, 'N', 'M', 255, 1, 1)
+				nm = append(nm, str[:250]...)
+				str = str[250:]
+			}
+			nm = append(nm, 'N', 'M', byte(len(str)+5), 1, 0)
+			nm = append(nm, str...)
 			if len(nm)+len(b) > 254 {
 				ce := make([]byte, 28)
 				copy(ce, "CE\x1c\x01")
@@ -235,7 +243,7 @@ func (a *writer) iso(v *Volume) {
 			}
 		}
 	})
-	end = (end + 15) &^ 15
+	end = start + ((end - start + 31) &^ 31)
 	if end < start+320 {
 		end = start + 320
 	}
@@ -256,6 +264,35 @@ func (a *writer) iso(v *Volume) {
 	need(a.pos == pos, "ISO 布局错误")
 	a.files(v)
 	a.put(make([]byte, (end-a.pos)*B))
+}
+func rrName(r io.ReaderAt, tail []byte, depth int) string {
+	need(depth <= 4, "Rock Ridge 目录引用超深")
+	var a string
+	for len(tail) >= 4 {
+		n := int(tail[2])
+		if n < 4 || n > len(tail) {
+			break
+		}
+		switch string(tail[:2]) {
+		case "NM":
+			if n >= 5 && tail[4]&6 == 0 {
+				a += string(tail[5:n])
+				if tail[4]&1 == 0 {
+					return a
+				}
+			}
+		case "CE":
+			if n >= 28 {
+				off, size := u(tail, 12), u(tail, 20)
+				need(off < B && size <= 65536, "目录延续区异常")
+				a += rrName(r, read(r, u(tail, 4), off+size)[off:], depth+1)
+			}
+		case "ST":
+			return a
+		}
+		tail = tail[n:]
+	}
+	return a
 }
 func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
 	defer caught(&err)
@@ -313,14 +350,12 @@ func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
 			if j {
 				a = text(name)
 			} else {
-				for tail := q[33+z+(1-z%2):]; len(tail) >= 5 && tail[2] >= 4; tail = tail[tail[2]:] {
-					if string(tail[:2]) == "NM" {
-						a = string(tail[5:tail[2]])
-						break
-					}
+				if long := rrName(r, q[33+z+(1-z%2):], 0); long != "" {
+					a = long
+				} else {
+					a = strings.TrimSuffix(a, ";1")
 				}
 			}
-			a = strings.TrimSuffix(a, ";1")
 			k := &Node{Name: a, Dir: q[25]&2 != 0, Time: time.Date(1900+int(q[18]), time.Month(q[19]), int(q[20]), int(q[21]), int(q[22]), int(q[23]), 0, time.UTC)}
 			if last != nil {
 				need(last.Name == a && !k.Dir, "分段文件记录不连续")

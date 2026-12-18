@@ -98,3 +98,14 @@ func authorizedDrive(p string, write bool) (*Drive, error) {
 	}
 	return &Drive{File: f, Path: p, write: write}, nil
 }
+
+func OpenQuiet(path string) (*Drive, error) {
+	if filepath.Dir(path) != "/dev" || !strings.HasPrefix(path, "/dev/sr") {
+		return nil, fmt.Errorf("无效光驱")
+	}
+	f, e := os.OpenFile(path, syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if e != nil {
+		return nil, e
+	}
+	return &Drive{File: f, Path: path}, nil
+}

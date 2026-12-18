@@ -65,6 +65,10 @@ func read(r io.ReaderAt, lba, n int) []byte {
 type Extent struct{ LBA, Size int }
 type Node struct {
 	repack       bool
+	NewDir       bool
+	Other        bool
+	Mounted      bool
+	Original     *Node
 	Name, Source string
 	Dir          bool
 	Size         int
@@ -77,6 +81,8 @@ type Node struct {
 	digest       []byte
 }
 type Volume struct {
+	Mixed         bool
+	Partial       bool
 	Root          *Node
 	Label, Format string
 	Start, End    int
@@ -116,7 +122,7 @@ func valid(a string) bool {
 	return !(len(q) == 4 && (q[:3] == "COM" || q[:3] == "LPT") && q[3] >= '0' && q[3] <= '9')
 }
 func shorten(a string) string {
-	for len(a) > 248 || len(wide(a)) > 206 {
+	for len(a) > 255 || len(wide(a)) > 206 {
 		ext := filepath.Ext(a)
 		if len(ext) > 40 || ext == a {
 			ext = ""
@@ -124,7 +130,7 @@ func shorten(a string) string {
 		r := []rune(strings.TrimSuffix(a, ext))
 		a = string(r[:len(r)-1]) + ext
 	}
-	return a
+	return strings.TrimRight(a, " .")
 }
 func SafeName(parent *Node, a string) string {
 	need(valid(a), "不兼容 Windows 的名称："+a)
@@ -136,7 +142,7 @@ func SafeName(parent *Node, a string) string {
 		}
 		suffix := fmt.Sprintf(" (%d)", i) + ext
 		base := []rune(strings.TrimSuffix(a, ext))
-		for len(wide(string(base)+suffix)) > 206 || len(string(base)+suffix) > 248 {
+		for len(wide(string(base)+suffix)) > 206 || len(string(base)+suffix) > 255 {
 			base = base[:len(base)-1]
 		}
 		b = string(base) + suffix
@@ -280,8 +286,8 @@ func (a *writer) files(v *Volume) {
 }
 func (v *Volume) Build(out io.Writer, start, capacity int) (err error) {
 	defer caught(&err)
-	need(start >= v.End && start%16 == 0, "写入位置不安全")
-	need(v.Label != "" && len(wide(v.Label)) <= 30, "卷标须为 1 到 15 个 UTF-16 单元")
+	need(start >= v.End && (start%16 == 0 || v.Format == "ISO"), "写入位置不安全")
+	check(v.ValidateLabel())
 	v.Root.link()
 	a := &writer{out, start}
 	if v.Format == "ISO" {
@@ -292,4 +298,11 @@ func (v *Volume) Build(out io.Writer, start, capacity int) (err error) {
 	}
 	need(a.pos <= capacity, "光盘空间不足")
 	return
+}
+
+func (v *Volume) ValidateLabel() error {
+	if v.Label == "" || len(wide(v.Label)) > 32 || len(v.Label) > 32 || v.Format == "UDF" && len(wide(v.Label)) > 30 || strings.ContainsAny(v.Label, "\x00\r\n") {
+		return fmt.Errorf("卷标需为 1 到 16 个 UTF-16 单元，最多 32 字节。UDF 最多 15 个 UTF-16 单元。")
+	}
+	return nil
 }

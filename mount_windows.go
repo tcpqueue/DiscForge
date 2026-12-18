@@ -1,5 +1,15 @@
 package main
 
+import "fmt"
+
+func releaseMounted() {}
 func mount(p string, unmount bool) (string, error) {
-	return "Windows 由系统自动挂载光盘，请在文件资源管理器中查看 " + p, nil
+	if unmount {
+		return "Windows 由系统管理挂载。可使用弹出按钮。", nil
+	}
+	if len(p) != 2 || p[1] != ':' {
+		return "", fmt.Errorf("无效盘符")
+	}
+	return p + "\\", nil
 }
+func sessionUDF(p string) (string, error) { return mount(p, false) }

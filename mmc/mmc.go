@@ -73,6 +73,9 @@ func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
 }
 
 type Status struct {
+	Unformatted                                            bool
+	Total                                                  int
+	ReadOnly                                               bool
 	Profile, State, Session, Track, Start, End, Next, Free int
 	Valid, Open                                            bool
 	Starts                                                 []int
@@ -80,9 +83,12 @@ type Status struct {
 }
 
 func (s Status) String() string {
-	p := map[int]string{0x1b: "DVD+R", 0x1a: "DVD+RW", 0x11: "DVD-R", 0x13: "DVD-RW", 0x14: "DVD-RW", 8: "CD-ROM", 9: "CD-R", 10: "CD-RW", 0x10: "DVD-ROM", 0x41: "BD-R", 0x43: "BD-RE"}[s.Profile]
+	p := map[int]string{0x12: "DVD-RAM", 0x15: "DVD-R DL", 0x2b: "DVD+R DL", 0x1b: "DVD+R", 0x1a: "DVD+RW", 0x11: "DVD-R", 0x13: "DVD-RW", 0x14: "DVD-RW", 8: "CD-ROM", 9: "CD-R", 10: "CD-RW", 0x10: "DVD-ROM", 0x41: "BD-R", 0x43: "BD-RE"}[s.Profile]
 	if p == "" {
 		p = fmt.Sprintf("MMC %04x", s.Profile)
+	}
+	if s.Unformatted {
+		return p + " · 尚未格式化"
 	}
 	return fmt.Sprintf("%s · %s · %d 条已录轨道 · 剩余 %.1f MiB", p, []string{"空白", "可追加", "已封盘", "未知"}[s.State], len(s.Starts), float64(s.Free)/512)
 }
@@ -96,12 +102,12 @@ func (s Status) Report() string {
 func (d *Drive) Probe() (s Status, err error) {
 	c, e := d.get(0x46, 0, 0, 8)
 	if e != nil {
-		return s, e
+		return d.readonly(0, e)
 	}
 	s.Profile = int(be.Uint16(c[6:]))
 	info, e := d.get(0x51, 0, 0, 34)
 	if e != nil {
-		return s, e
+		return d.readonly(s.Profile, e)
 	}
 	s.State = int(info[2] & 3)
 	s.Session = int(info[2] >> 2 & 3)
@@ -109,8 +115,18 @@ func (d *Drive) Probe() (s Status, err error) {
 	s.Open = s.Session == 1
 	hash := sha256.New()
 	hash.Write(info[:16])
+	hash.Write(c[6:8])
+	if s.Random() && info[2]&16 != 0 {
+		return d.randomStatus(s, info)
+	}
+	if s.Random() {
+		s.ReadOnly = true
+	}
 	if s.State != 0 {
 		toc, e := d.get(0x43, 0, 0, 804)
+		if s.Open && s.sequential() && (e != nil || be.Uint16(toc) < 18) {
+			return d.openTrackStatus(s, info)
+		}
 		if e != nil {
 			return s, e
 		}
@@ -128,17 +144,23 @@ func (d *Drive) Probe() (s Status, err error) {
 				s.Start = l
 			}
 		}
-		if s.Profile == 0x1b && len(s.Starts) > 0 {
+		if s.sequential() && len(s.Starts) > 0 {
 			if last, e := d.RecordedEnd(len(s.Starts), s.Start); e == nil && last <= s.End {
 				s.End = last
 			}
 		}
 		if s.End <= s.Start || len(s.Starts) == 0 {
+			if s.Open && s.sequential() {
+				return d.openTrackStatus(s, info)
+			}
 			return s, fmt.Errorf("未找到完整数据轨道")
 		}
 		for _, l := range []int{16, s.Start + 16, s.End - 1} {
 			b := make([]byte, B)
 			if _, e = d.ReadAt(b, int64(l)*B); e != nil {
+				if s.Open && s.sequential() {
+					return d.openTrackStatus(s, info)
+				}
 				return s, e
 			}
 			hash.Write(b)
@@ -146,7 +168,7 @@ func (d *Drive) Probe() (s Status, err error) {
 	}
 	if s.State < 2 {
 		track := s.Track
-		if s.Profile == 0x1b && !s.Open {
+		if (s.plus() || s.Profile == 0x41) && !s.Open {
 			track = 255
 		}
 		t, e := d.get(0x52, 1, track, 36)
@@ -154,6 +176,9 @@ func (d *Drive) Probe() (s Status, err error) {
 			return s, e
 		}
 		s.Valid = t[7]&1 != 0 && t[6]&0x40 != 0 && t[5]&0x10 == 0
+		if track == 255 && t[2] > 0 && t[2] < 255 && int(t[2]) == s.Track+1 {
+			s.Track++
+		}
 		if t[2] != 0 && t[2] != 255 && int(t[2]) != s.Track {
 			s.Valid = false
 		}
@@ -163,12 +188,6 @@ func (d *Drive) Probe() (s Status, err error) {
 	}
 	copy(s.Key[:], hash.Sum(nil))
 	return s, nil
-}
-func (s Status) Writable() error {
-	if s.Profile != 0x1b || s.State > 1 || s.Open || (s.Session != 0 && s.Session != 3) || !s.Valid || s.State == 0 && s.Next != 0 || s.Next < s.End || s.Next%16 != 0 || s.Track < 1 || s.Track > 254 || s.Free <= 0 || s.Free > 2400000 || s.Next+s.Free > 2400000 {
-		return fmt.Errorf("只允许单层 DVD+R 空白盘或有有效空白轨道的可追加盘。请先在原系统正常弹出。%s", s)
-	}
-	return nil
 }
 func (d *Drive) Eject() error { return d.cmd([]byte{0x1b, 0, 0, 0, 2, 0}, nil, false) }
 func (d *Drive) closeTrack(n int, final bool) error {
@@ -184,6 +203,9 @@ func (d *Drive) closeTrack(n int, final bool) error {
 	return d.cmd(cmd, nil, false)
 }
 func (d *Drive) Burn(expect Status, f *os.File, final bool, speed int, progress func(string)) error {
+	return d.BurnVerified(expect, f, final, speed, true, progress)
+}
+func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, verify bool, progress func(string)) error {
 	if !d.write {
 		return fmt.Errorf("未独占光驱")
 	}
@@ -194,7 +216,7 @@ func (d *Drive) Burn(expect Status, f *os.File, final bool, speed int, progress 
 	if e = s.Writable(); e != nil {
 		return e
 	}
-	if s.Key != expect.Key || s.Next != expect.Next {
+	if s.Key != expect.Key || s.Next != expect.Next || s.Profile != expect.Profile {
 		return fmt.Errorf("盘片或写入位置已变化")
 	}
 	stat, e := f.Stat()
@@ -208,26 +230,34 @@ func (d *Drive) Burn(expect Status, f *os.File, final bool, speed int, progress 
 	if _, e = f.Seek(0, 0); e != nil {
 		return e
 	}
-	if speed > 0 {
-		c := []byte{0xbb, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0}
-		be.PutUint16(c[4:], uint16(speed*1385))
-		if e = d.cmd(c, nil, false); e != nil {
-			return e
+	if e = d.setup(s, final, speed); e != nil {
+		return e
+	}
+	if s.Random() {
+		b := make([]byte, 7)
+		if _, e = f.ReadAt(b, 16*B); e != nil || string(b) != "\x01CD001\x01" {
+			return fmt.Errorf("可擦写盘当前仅支持 ISO9660")
 		}
 	}
-	b := make([]byte, B*16)
-	c := []byte{0x2a, 0, 0, 0, 0, 0, 0, 0, 16, 0}
+	blocks := 16
+	if s.block() > blocks {
+		blocks = s.block()
+	}
+	if count%blocks != 0 {
+		return fmt.Errorf("数据长度不符合光驱块大小")
+	}
+	b := make([]byte, B*blocks)
 	last := time.Time{}
-	for n := 0; n < count; n += 16 {
+	for n := 0; n < count; n += blocks {
 		if _, e = io.ReadFull(f, b); e != nil {
 			return e
 		}
-		be.PutUint32(c[2:], uint32(s.Next+n))
+
 		if time.Since(last) > time.Second {
 			progress(fmt.Sprintf("写入中  %d%%", 100*n/count))
 			last = time.Now()
 		}
-		if e = d.cmd(c, b, true); e != nil {
+		if e = d.writeBlocks(s.Next+n, b); e != nil {
 			return fmt.Errorf("写入扇区 %d 失败，可能已部分写入：%w", s.Next+n, e)
 		}
 	}
@@ -235,15 +265,18 @@ func (d *Drive) Burn(expect Status, f *os.File, final bool, speed int, progress 
 	if e = d.cmd([]byte{0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil, false); e != nil {
 		return e
 	}
-	if e = d.closeTrack(s.Track, final); e != nil {
+	if e = d.finish(s, final); e != nil {
 		return e
 	}
-	progress("会话已关闭，正在逐扇区回读校验")
+	if !verify && !s.Random() {
+		return nil
+	}
+	progress("正在逐扇区回读校验")
 	if _, e = f.Seek(0, 0); e != nil {
 		return e
 	}
 	got := make([]byte, len(b))
-	for n := 0; n < count; n += 16 {
+	for n := 0; n < count; n += blocks {
 		if _, e = io.ReadFull(f, b); e != nil {
 			return e
 		}
@@ -258,6 +291,10 @@ func (d *Drive) Burn(expect Status, f *os.File, final bool, speed int, progress 
 			last = time.Now()
 		}
 	}
+	if s.Random() && s.Next > 0 {
+		progress("校验完成，切换 ISO 目录")
+		return d.commitISO(f)
+	}
 	return nil
 }
 
@@ -270,7 +307,7 @@ func (d *Drive) Maintenance(expect Status, erase bool) error {
 	if e != nil {
 		return e
 	}
-	if s.Key != expect.Key || s.Profile != expect.Profile {
+	if s.ReadOnly || s.Key != expect.Key || s.Profile != expect.Profile {
 		return fmt.Errorf("介质已更换")
 	}
 	if erase {
@@ -279,17 +316,17 @@ func (d *Drive) Maintenance(expect Status, erase bool) error {
 		}
 		return d.cmd([]byte{0xa1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil, false)
 	}
-	if s.Profile != 0x1b || !s.Open || s.State != 1 || s.Track <= 0 || s.Track > 254 {
-		return fmt.Errorf("仅能修复未关闭会话的单层 DVD+R")
+	if !s.sequential() || !s.Open || s.State != 1 || s.Track <= 0 || s.Track > 254 {
+		return fmt.Errorf("只能修复具有有效末轨的未关闭会话")
 	}
 	t, e := d.get(0x52, 1, s.Track, 36)
 	if e != nil {
 		return e
 	}
-	if t[6]&0x40 != 0 || t[7]&2 == 0 {
+	if t[6]&0x40 != 0 || t[7]&2 == 0 || t[5]&16 != 0 || be.Uint32(t[28:]) <= be.Uint32(t[8:]) {
 		return fmt.Errorf("末轨无有效记录，停止操作")
 	}
-	return d.closeTrack(s.Track, false)
+	return d.finish(s, false)
 }
 
 // RecordedEnd returns the first sector after user data, excluding link blocks.
@@ -313,3 +350,27 @@ func (d *Drive) RecordedEnd(track, start int) (int, error) {
 
 // Ready uses TEST UNIT READY, without reading sectors.
 func (d *Drive) Ready() error { return d.cmd([]byte{0, 0, 0, 0, 0, 0}, nil, false) }
+
+func (d *Drive) openTrackStatus(s Status, info []byte) (Status, error) {
+	if s.Track < 1 || s.Track > 254 || s.State != 1 {
+		return s, fmt.Errorf("没有可检查的末轨")
+	}
+	b, e := d.get(0x52, 1, s.Track, 36)
+	if e != nil {
+		return s, e
+	}
+	if int(b[2]) != s.Track || b[7]&2 == 0 || b[6]&64 != 0 || b[5]&16 != 0 {
+		return s, fmt.Errorf("末次轨道不完整或已损坏，无法确认可修复状态")
+	}
+	s.Start = int(be.Uint32(b[8:]))
+	s.End = int(be.Uint32(b[28:])) + 1
+	if s.End <= s.Start || s.End > 70000000 {
+		return s, fmt.Errorf("记录范围不可信")
+	}
+	s.Starts = []int{s.Start}
+	s.Valid = false
+	s.Next = int(be.Uint32(b[12:]))
+	s.Free = int(be.Uint32(b[16:]))
+	s.Key = sha256.Sum256(append(append([]byte{byte(s.Profile)}, info...), b...))
+	return s, nil
+}

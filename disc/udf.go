@@ -288,8 +288,11 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node) []byte {
 	return out
 }
 func OpenUDF(r io.ReaderAt, end int) (vol *Volume, err error) {
+	return OpenUDFAt(r, 0, end)
+}
+func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
 	defer caught(&err)
-	a := read(r, 256, B)
+	a := read(r, start+256, B)
 	need(good(a) && h(a, 0) == 2, "未找到 UDF 锚点")
 	var l, d []byte
 	for i := 0; i < blocks(u(a, 16)) && i < 256; i++ {
@@ -309,6 +312,10 @@ func OpenUDF(r io.ReaderAt, end int) (vol *Volume, err error) {
 	v := &vat{base: u(d, 188), limit: u(d, 192), identity: map[*Node]int{}, plain: u(l, 268) == 1}
 	vol = New("UDF", decode(l[84:84+int(l[211])]))
 	vol.R = r
+	vol.Start = start
+	if start > 0 {
+		v.protected = true
+	}
 	vol.End = end
 	vol.v = v
 	if l[242]&3 != 0 {

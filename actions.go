@@ -7,6 +7,7 @@ import (
 	"github.com/gen2brain/iup-go/iup"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -22,7 +23,11 @@ func manage() {
 	action := func(name string) H {
 		return iup.Button(name).SetAttribute("PADDING", "12x6").SetCallback("ACTION", iup.ActionFunc(func(H) int { result = name; return iup.CLOSE }))
 	}
-	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("浏览其他轨道"), action("只读挂载 UDF"), action("卸载文件系统"), action("修复未关闭会话"), action("快速擦除可擦写盘"), action("取消")).SetAttributes("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL")
+	sessionButton := action("按首个 UDF 会话挂载…")
+	if runtime.GOOS != "linux" {
+		sessionButton.SetAttributes("FLOATING=YES,VISIBLE=NO")
+	}
+	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("浏览其他轨道"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action("擦除 / 格式化可擦写盘"), action("取消")).SetAttributes("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL")
 	dlg = iup.Dialog(box)
 	dlg.SetAttribute("TITLE", "光驱工具")
 	defer dlg.Destroy()
@@ -30,32 +35,54 @@ func manage() {
 	switch result {
 	case "", "取消":
 		return
+	case "读出挂载目录并合并":
+		importMounted(p)
+		return
+	case "按首个 UDF 会话挂载…":
+		var q string
+		task("等待系统授权并只读挂载首个 UDF 会话…", func() error { var e error; q, e = sessionUDF(p); return e }, func() { openFolder(q); notify("已挂载，可选择读出挂载目录并合并") })
+		return
 	case "浏览其他轨道":
 		history()
 		return
 	case "只读挂载 UDF", "卸载文件系统":
 		var txt string
-		task(result, func() error { var e error; txt, e = mount(p, result == "卸载文件系统"); return e }, func() { message(txt) })
+		task(result, func() error { var e error; txt, e = mount(p, result == "卸载文件系统"); return e }, func() {
+			if result == "只读挂载 UDF" {
+				openFolder(txt)
+			} else {
+				message(txt)
+			}
+		})
 		return
 	}
 	var status mmc.Status
+	var report string
 	task("检查 "+p, func() error {
 		d, e := mmc.Open(p, false)
 		if e != nil {
 			return e
 		}
 		defer d.Close()
+		if result == "诊断当前盘片" {
+			report = diagnosis(d)
+			return nil
+		}
 		status, e = d.Probe()
 		return e
 	}, func() {
 		if result == "诊断当前盘片" {
-			message(status.Report())
+			notify("光盘诊断\n" + report)
+			review("光盘诊断 · "+p, report, false)
 			return
 		}
-		erase := result == "快速擦除可擦写盘"
+		erase := result == "擦除 / 格式化可擦写盘"
 		warn := "关闭末次轨道和会话会永久改变盘片，请先保存数据。"
 		if erase {
-			warn = "将永久清除目录，所有数据均可能丢失。只支持 CD-RW 和顺序 DVD-RW。"
+			warn = "快速擦除会使所有目录失效，请先备份。"
+			if status.Random() {
+				warn = "这将覆盖整盘数据或初始化未格式化盘。操作不可恢复，耗时可能很长。"
+			}
 		}
 		if changed {
 			message("当前有未保存的修改，请先保存并新建项目。")
@@ -64,15 +91,18 @@ func manage() {
 		if !confirm(p + "   " + status.String() + "\n" + warn + "\n是否继续" + result + "？") {
 			return
 		}
-		replace(disc.New("ISO", "DATA"), nil, "", "新建项目", mmc.Status{})
+		replace(blank(), nil, "", "新建项目", mmc.Status{})
 		task(result, func() error {
 			d, e := mmc.Open(p, true)
 			if e != nil {
 				return e
 			}
 			defer d.Close()
+			if erase && status.Random() {
+				return d.Initialize(status, post)
+			}
 			return d.Maintenance(status, erase)
-		}, func() { message("操作完成，请重新读取光盘。") })
+		}, func() { watching = true; message("操作完成，正在重新检测盘片。") })
 	})
 }
 func history() {
@@ -117,10 +147,14 @@ func history() {
 					return e
 				}
 			}
-			q, e = disc.OpenUDF(vol.R, end)
+			q, e = disc.OpenUDFAt(vol.R, x, end)
+			if e != nil {
+				q, e = disc.OpenUDF(vol.R, end)
+			}
 		}
 		return e
 	}, func() {
+		watching = false
 		r := reader
 		reader = nil
 		replace(q, r, "", fmt.Sprintf("历史目录   轨道 %d  ·  请使用导出或转存", i+1), medium)
@@ -136,13 +170,17 @@ func askName() string {
 	return value
 }
 func saveImage(p string) {
+	if vol.Mixed {
+		message("混合盘请先转存为新项目。")
+		return
+	}
 	if vol.Format != "UDF" {
 		task("生成 ISO9660 镜像并校验…", func() error {
 			if e := ensureSource(); e != nil {
 				return e
 			}
 			return vol.Save(p)
-		}, func() { notify("已保存 " + p) })
+		}, func() { savedImage(p) })
 		return
 	}
 	option := iup.Alarm(title, "只读镜像可用于 Windows 虚拟光驱。VAT 镜像用于测试多次追加，Windows 虚拟光驱可能无法挂载。", "只读镜像", "VAT 镜像", "取消")
@@ -160,7 +198,7 @@ func saveImage(p string) {
 			return e
 		}
 		return vol.Save(p)
-	}, func() { notify("已保存 " + p) })
+	}, func() { savedImage(p) })
 }
 func smokeCheck() error {
 	dir, e := os.MkdirTemp("", "discforge-ui-")
@@ -206,34 +244,80 @@ func smokeCheck() error {
 	return nil
 }
 
-// Poll only an explicitly selected device. A unit attention can mean the
-// medium changed. Never silently replace a project with pending changes.
+func savedImage(p string) {
+	notify("已保存 " + p)
+	if dev == "" {
+		jobs <- func() { openImage(p) }
+	}
+}
+
 var nextPoll time.Time
 var polling bool
+var previousFailed string
 
 func poll() {
-	if busy || polling || dev == "" || time.Now().Before(nextPoll) {
+	if busy || polling || !watching || time.Now().Before(nextPoll) {
 		return
 	}
-	p := dev
+	p := pick()
+	old := dev
 	key := medium.Key
 	polling = true
-	nextPoll = time.Now().Add(5 * time.Second)
+	nextPoll = time.Now().Add(4 * time.Second)
 	go func() {
-		d, e := mmc.Open(p, false)
-		if e == nil {
-			e = d.Ready()
-			d.Close()
+		a := mmc.Drives()
+		var s mmc.Status
+		var err error
+		if p != "" {
+			// Background probes must never launch a privilege prompt.
+			d, e := mmc.OpenQuiet(p)
+			err = e
+			if e == nil {
+				err = d.Ready()
+				if err == nil {
+					s, err = d.Probe()
+				}
+				d.Close()
+			}
 		}
 		jobs <- func() {
 			polling = false
-			if busy || dev != p || key != medium.Key {
+			if busy || !watching || p != pick() || old != dev || key != medium.Key {
 				return
 			}
-			if e != nil {
-				notify("光驱状态变化，请重新读取盘片。")
-				nextPoll = time.Now().Add(30 * time.Second)
+			if strings.Join(a, "|") != strings.Join(known, "|") {
+				setDrives(a)
+				nextPoll = time.Time{}
+				return
 			}
+			if p == "" {
+				return
+			}
+			if err != nil {
+				if previousFailed != p {
+					notify("未就绪或无访问权限，放入光盘后将自动检测。可点击读取光盘。")
+					previousFailed = p
+				}
+				if !changed && dev == p {
+					replace(blank(), nil, "", "等待光盘", mmc.Status{})
+				}
+				return
+			}
+			if p == dev && key == s.Key {
+				return
+			}
+			if changed {
+				if previousFailed != fmt.Sprint(s.Key) {
+					notify("检测到光盘，已保留待写入的修改。")
+					previousFailed = fmt.Sprint(s.Key)
+				}
+				return
+			}
+			if previousFailed == fmt.Sprint(s.Key) {
+				return
+			}
+			previousFailed = fmt.Sprint(s.Key)
+			readDrive()
 		}
 	}()
 }

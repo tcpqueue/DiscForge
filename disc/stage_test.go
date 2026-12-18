@@ -1,0 +1,155 @@
+package disc
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestStageRollbackAndDiscard(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "目录")
+	if e := os.Mkdir(dir, 0755); e != nil {
+		t.Fatal(e)
+	}
+	for _, a := range []string{"替换", "新增"} {
+		if e := os.WriteFile(filepath.Join(dir, a), []byte("new"), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	v := New("ISO", "光盘")
+	old := &Node{Name: "替换", Size: 1, Ext: []Extent{{88, 1}}}
+	d := &Node{Dir: true, Name: "目录", Kids: []*Node{old, {Name: "原有"}}}
+	v.Root.Kids = []*Node{d}
+	if v.Root.Stage([]string{dir, dir}) == nil || len(d.Kids) != 2 || d.Find("替换") != old {
+		t.Fatal("failed transaction leaked")
+	}
+	if e := v.Root.Stage([]string{dir}); e != nil {
+		t.Fatal(e)
+	}
+	if len(d.Kids) != 3 || d.Find("替换").Original != old || len(v.Root.Changes()) != 1 {
+		t.Fatal("bad merge")
+	}
+	a := v.Clone()
+	v.Root.Discard(d)
+	if len(d.Kids) != 2 || d.Find("替换") != old || v.Root.Pending() || !a.Root.Pending() {
+		t.Fatal("did not restore original")
+	}
+}
+func TestAmbiguousHistory(t *testing.T) {
+	q := New("ISO", "X")
+	makeNode := func(name string) *Node { return &Node{Name: name, Size: 123, Ext: []Extent{{99, 123}}} }
+	q.Root.Kids = []*Node{makeNode("A~1.doc")}
+	r := New("ISO", "Y")
+	r.Root.Kids = []*Node{makeNode("A.doc"), makeNode("B.doc")}
+	if q.Recover([]*Volume{r}) != 0 {
+		t.Fatal("ambiguous name accepted")
+	}
+}
+func TestMaxNameAndOddSession(t *testing.T) {
+	v := New("ISO", "1234567890123456")
+	a := strings.Repeat("测", 85)
+	if e := v.Root.Folder(a); e != nil {
+		t.Fatal(e)
+	}
+	var b bytes.Buffer
+	if e := v.Build(&b, 151, 10000); e != nil {
+		t.Fatal(e)
+	}
+	if b.Len()%(16*B) != 0 {
+		t.Fatal("alignment")
+	}
+	q, e := OpenISO(bytes.NewReader(append(make([]byte, 151*B), b.Bytes()...)), 151)
+	if e != nil || q.Root.Find(a) == nil {
+		t.Fatal("round trip", e)
+	}
+}
+func TestMixedSessionsRead(t *testing.T) {
+	v := New("UDF", "A")
+	v.Root.Folder("UDF目录")
+	var b bytes.Buffer
+	if e := v.Build(&b, 0, 65536); e != nil {
+		t.Fatal(e)
+	}
+	end := b.Len() / B
+	x := New("ISO", "B")
+	x.Root.Folder("ISO目录")
+	if e := x.Build(&b, end, 65536); e != nil {
+		t.Fatal(e)
+	}
+	q, e := ReadSessions(bytes.NewReader(b.Bytes()), []int{0, end}, b.Len()/B, func(i, l int) (int, error) { return end, nil })
+	if e != nil || !q.Mixed || q.Partial || len(q.Root.Kids) != 2 || q.CheckAppend() == nil {
+		t.Fatal(q, e)
+	}
+}
+func TestRockRidgeContinuation(t *testing.T) {
+	q := New("ISO", "Test")
+	name := strings.Repeat("长", 85)
+	if e := q.Root.Folder(name); e != nil {
+		t.Fatal(e)
+	}
+	var b bytes.Buffer
+	if e := q.Build(&b, 0, 4096); e != nil {
+		t.Fatal(e)
+	}
+	b.Bytes()[17*B] = 255
+	r, e := OpenISO(bytes.NewReader(b.Bytes()), 0)
+	if e != nil || r.Root.Find(name) == nil {
+		t.Fatal("missing Rock Ridge name", e)
+	}
+}
+
+// A DVD+R with an ISO session followed by a UDF partition. VDS and
+// partition starts are absolute LBAs. File entries are partition-relative.
+func TestISOBeforeUDF(t *testing.T) {
+	const start = 2256
+	first := New("ISO", "first")
+	first.Root.Folder("旧目录")
+	var b bytes.Buffer
+	if e := first.Build(&b, 0, 65536); e != nil {
+		t.Fatal(e)
+	}
+	b.Write(make([]byte, start*B-b.Len()))
+	v := New("UDF", "last")
+	p := filepath.Join(t.TempDir(), "后写入.txt")
+	if e := os.WriteFile(p, []byte("latest"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := v.Root.Add(p); e != nil {
+		t.Fatal(e)
+	}
+	var tail bytes.Buffer
+	if e := v.Build(&tail, 0, 65536); e != nil {
+		t.Fatal(e)
+	}
+	for _, at := range []int{96, 97, 98, 99, 100, 101, 128, 240, 241, 242, 243, 244, 245, 256} {
+		q := tail.Bytes()[at*B:]
+		q = q[:16+h(q, 10)]
+		shift := func(i int) { w(q, i, u(q, i)+start) }
+		switch h(q, 0) {
+		case 2:
+			shift(20)
+			shift(28)
+		case 5:
+			shift(188)
+		case 6:
+			shift(436)
+		case 7:
+			for i := 28; i < len(q); i += 8 {
+				shift(i)
+			}
+		}
+		tag(q, h(q, 0), start+at)
+	}
+	b.Write(tail.Bytes())
+	data := bytes.NewReader(b.Bytes())
+	q, e := ReadSessions(data, []int{0, start}, b.Len()/B, nil)
+	if e != nil || q.Writable() || !q.Mixed || q.Partial || q.Root.Find("旧目录") == nil || q.Root.Find("后写入.txt") == nil {
+		t.Fatal(q, e)
+	}
+	var payload bytes.Buffer
+	if e = q.Root.Find("后写入.txt").Stream(data, &payload); e != nil || payload.String() != "latest" {
+		t.Fatal(e, payload.String())
+	}
+}

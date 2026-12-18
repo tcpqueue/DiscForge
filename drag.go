@@ -19,8 +19,8 @@ func dragFile() []byte {
 		notify(e.Error())
 		return nil
 	}
-	n := selected()
-	if n == nil {
+	nodes := selectedNodes()
+	if len(nodes) == 0 {
 		return nil
 	}
 	dir, e := os.MkdirTemp("", "discforge-drag-*")
@@ -29,20 +29,25 @@ func dragFile() []byte {
 		return nil
 	}
 	staged = append(staged, dir)
-	if e = n.Export(vol.R, dir); e != nil {
-		notify(e.Error())
-		return nil
+	var paths, uris string
+	for _, n := range nodes {
+		if e = n.Export(vol.R, dir); e != nil {
+			notify(e.Error())
+			return nil
+		}
+		path := filepath.Join(dir, n.Name)
+		paths += path + "\x00"
+		u := url.URL{Scheme: "file", Path: path}
+		uris += u.String() + "\r\n"
 	}
-	path := filepath.Join(dir, n.Name)
 	if runtime.GOOS == "windows" {
 		b := make([]byte, 20)
 		binary.LittleEndian.PutUint32(b, 20)
 		b[16] = 1
-		for _, w := range utf16.Encode([]rune(path + "\x00\x00")) {
+		for _, w := range utf16.Encode([]rune(paths + "\x00")) {
 			b = append(b, byte(w), byte(w>>8))
 		}
 		return b
 	}
-	u := url.URL{Scheme: "file", Path: path}
-	return []byte(u.String() + "\r\n")
+	return []byte(uris)
 }

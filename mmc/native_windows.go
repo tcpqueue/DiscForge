@@ -86,3 +86,5 @@ func (d *Drive) send(c, b []byte, out bool) error {
 	}
 	return nil
 }
+
+func OpenQuiet(path string) (*Drive, error) { return Open(path, false) }

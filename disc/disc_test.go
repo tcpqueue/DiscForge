@@ -219,7 +219,7 @@ func TestNameCollisions(t *testing.T) {
 	a := strings.Repeat("测", 100) + ".xlsx"
 	for i := 0; i < 20; i++ {
 		s := SafeName(d, a)
-		if len(s) > 248 || len(wide(s)) > 206 || !strings.HasSuffix(s, ".xlsx") || d.Find(s) != nil {
+		if len(s) > 255 || len(wide(s)) > 206 || !strings.HasSuffix(s, ".xlsx") || d.Find(s) != nil {
 			t.Fatal(s)
 		}
 		d.Kids = append(d.Kids, &Node{Name: s})

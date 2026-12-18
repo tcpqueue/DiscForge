@@ -1,0 +1,87 @@
+package disc
+
+import (
+	"fmt"
+	"io"
+)
+
+// A bridge presents the same files twice. Split histories instead need
+// independent roots. Never synthesize a writable session from partial views.
+func ReadSessions(r io.ReaderAt, starts []int, end int, recorded func(int, int) (int, error)) (*Volume, error) {
+	if len(starts) == 0 {
+		return nil, fmt.Errorf("没有数据轨道")
+	}
+	firstU, lastU, lastI := -1, -1, -1
+	for i, start := range starts {
+		iso, udf, e := ScanSessions(r, []int{start})
+		if e != nil {
+			return nil, e
+		}
+		if iso {
+			lastI = i
+		}
+		if udf {
+			lastU = i
+			if firstU < 0 {
+				firstU = i
+			}
+		}
+	}
+	if firstU < 0 {
+		return Open(r, starts[len(starts)-1], end)
+	}
+	udfEnd := end
+	if lastI > lastU {
+		if lastI == 0 {
+			return nil, fmt.Errorf("无早期 UDF 轨道")
+		}
+		var e error
+		udfEnd, e = recorded(lastI-1, starts[lastI-1])
+		if e != nil {
+			udfEnd = 0
+		}
+	}
+	var ud, is *Volume
+	var ue, ie error
+	if udfEnd > 0 {
+		ud, ue = OpenUDFAt(r, starts[firstU], udfEnd)
+		if ue != nil && firstU != lastU {
+			ud, ue = OpenUDFAt(r, starts[lastU], udfEnd)
+		}
+	}
+	if lastI < 0 {
+		if ue != nil {
+			return nil, ue
+		}
+		return ud, nil
+	}
+	if lastI == lastU && ud != nil {
+		ud.Mixed = true
+		return ud, nil
+	}
+	is, ie = OpenISO(r, starts[lastI])
+	if ie != nil {
+		is = nil
+	}
+	if ue != nil {
+		ud = nil
+	}
+	if is == nil && ud == nil {
+		return nil, fmt.Errorf("无法载入目录：ISO %v，UDF %v", ie, ue)
+	}
+	if is == nil || ud == nil {
+		q := is
+		if q == nil {
+			q = ud
+		}
+		q.Mixed = true
+		q.Partial = true
+		return q, nil
+	}
+	if lastI > lastU {
+		is.MergeOther(ud)
+		return is, nil
+	}
+	ud.MergeOther(is)
+	return ud, nil
+}
