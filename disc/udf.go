@@ -8,6 +8,9 @@ import (
 )
 
 type vat struct {
+	revision                      int
+	master                        *mastered102
+	unsupported                   bool
 	protected                     bool
 	base, limit, prev, root, next int
 	mapping                       []int
@@ -291,6 +294,9 @@ func OpenUDF(r io.ReaderAt, end int) (vol *Volume, err error) {
 	return OpenUDFAt(r, 0, end)
 }
 func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
+	return openUDFAt(r, start, end, false)
+}
+func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err error) {
 	defer caught(&err)
 	a := read(r, start+256, B)
 	need(good(a) && h(a, 0) == 2, "未找到 UDF 锚点")
@@ -313,7 +319,8 @@ func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
 	vol = New("UDF", decode(l[84:84+int(l[211])]))
 	vol.R = r
 	vol.Start = start
-	if start > 0 {
+	v.revision = h(l, 240)
+	if start > 0 && !latest {
 		v.protected = true
 	}
 	vol.End = end
@@ -322,6 +329,9 @@ func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
 		v.protected = true
 	}
 	if !v.plain {
+		if v.revision != 0x200 && v.revision != 0x201 {
+			v.protected = true
+		}
 		need(u(l, 268) == 2 && string(l[451:473]) == "*UDF Virtual Partition" && h(l, 484) == h(d, 22) && u(d, 184) == 2, "仅支持 UDF 2.x VAT 顺序写入盘")
 		v.prev = end - 1 - v.base
 		b := v.entry(r, v.prev, 0)
@@ -341,6 +351,9 @@ func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
 	}
 	f := read(r, v.loc(u(l, 252), h(l, 256)), B)
 	need(good(f) && h(f, 0) == 256, "文件集校验失败")
+	if f[442]&3 != 0 {
+		v.protected = true
+	}
 	v.root = u(f, 404)
 	seen := map[int]bool{}
 	budget := 128 << 20
@@ -355,6 +368,9 @@ func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
 			off = 200
 		}
 		v.identity[n] = u(q, off)
+		if h(q, 0) != 261 || u(q, off+4) != 0 || u(q, 168) != 0 || u(q, 112) != 0 || q[27] == 5 && h(q, 48) != 1 || h(q, 20) != 4 || part != 0 {
+			v.unsupported = true
+		}
 		if !v.plain && (u(q, off+4) != 0 || q[27] == 5 && h(q, 48) > 1 || off == 200 && u(q, 152) != 0) {
 			v.protected = true
 		}
@@ -374,6 +390,9 @@ func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
 			need(good(b) && h(b, 0) == 257, "UDF 目录项校验失败")
 			i := 38 + h(b, 36)
 			e := i + int(b[19])
+			if b[18]&^byte(10) != 0 || h(b, 28) != 0 {
+				v.unsupported = true
+			}
 			if b[18]&12 == 0 {
 				k := &Node{Name: decode(b[i:e])}
 				n.Kids = append(n.Kids, k)

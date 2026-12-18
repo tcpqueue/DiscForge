@@ -8,8 +8,6 @@ import (
 )
 
 const (
-	headH    = 34
-	itemH    = 38
 	white    = "255 255 255"
 	ink      = "34 43 56"
 	muted    = "103 114 130"
@@ -56,7 +54,7 @@ func displayItem(n *disc.Node) tableEntry {
 	return tableEntry{"row-" + k, [4]string{n.Name, typ, date, mark(n)}, n.Pending()}
 }
 func listOffsets(w int) [5]int {
-	return [5]int{0, w - 355, w - 253, w - 97, w}
+	return [5]int{0, w - px(355), w - px(253), w - px(97), w}
 }
 func listVisible() bool { return mode != imagesMode || imagePath != "" }
 func empty() bool       { return len(entries) == 0 || !listVisible() }
@@ -75,12 +73,12 @@ func caption(h H, s string, x, y, w, height int, color string) {
 	iup.DrawText(h, s, x, y, w, height)
 }
 func dropZone() (int, int, int, int) {
-	w, h := 390, 192
-	if w > viewW-30 {
-		w = viewW - 30
+	w, h := px(390), px(192)
+	if w > viewW-px(30) {
+		w = viewW - px(30)
 	}
-	if h > viewH-20 {
-		h = viewH - 20
+	if h > viewH-px(20) {
+		h = viewH - px(20)
 	}
 	return (viewW - w) / 2, (viewH - h) / 2, w, h
 }
@@ -90,30 +88,30 @@ func drawEmpty(h H) {
 	if insideDrop {
 		c, bg = accent, "233 242 255"
 	}
-	for i := 4; i < w-4; i += 8 {
-		box(h, x+i, y, 5, 1, c)
-		box(h, x+i, y+t, 5, 1, c)
+	for i := px(4); i < w-px(4); i += px(8) {
+		box(h, x+i, y, px(5), px(1), c)
+		box(h, x+i, y+t, px(5), px(1), c)
 	}
-	for i := 4; i < t-4; i += 8 {
-		box(h, x, y+i, 1, 5, c)
-		box(h, x+w, y+i, 1, 5, c)
+	for i := px(4); i < t-px(4); i += px(8) {
+		box(h, x, y+i, px(1), px(5), c)
+		box(h, x+w, y+i, px(1), px(5), c)
 	}
-	cx, cy := viewW/2, viewH/2-24
-	r := 26
-	if t < 150 {
-		r = 18
+	cx, cy := viewW/2, viewH/2-px(24)
+	r := px(26)
+	if t < px(150) {
+		r = px(18)
 	}
 	h.SetAttribute("DRAWCOLOR", bg)
 	iup.DrawArc(h, cx-r, cy-r, cx+r, cy+r, 0, 360)
 	if mode == dataMode || mode == imagesMode && listVisible() {
-		box(h, cx-10, cy-1, 21, 2, ink)
-		box(h, cx-1, cy-10, 2, 21, ink)
+		box(h, cx-px(10), cy-px(1), px(21), px(2), ink)
+		box(h, cx-px(1), cy-px(10), px(2), px(21), ink)
 	} else {
 		icon := "df-image"
 		if mode == copyMode {
 			icon = "df-data"
 		}
-		iup.DrawImage(h, icon, cx-9, cy-9, 18, 18)
+		iup.DrawImage(h, icon, cx-px(9), cy-px(9), px(18), px(18))
 	}
 	h.SetAttribute("DRAWTEXTALIGNMENT", "ACENTER")
 	a, b := "添加文件", "或将文件和文件夹拖到这里"
@@ -129,9 +127,9 @@ func drawEmpty(h H) {
 			b = "点击返回上一级"
 		}
 	}
-	caption(h, a, x, cy+32, w, 22, ink)
-	if t >= 134 {
-		caption(h, b, x, cy+59, w, 22, muted)
+	caption(h, a, x, cy+px(32), w, px(22), ink)
+	if t >= px(134) {
+		caption(h, b, x, cy+px(59), w, px(22), muted)
 	}
 	h.SetAttribute("DRAWTEXTALIGNMENT", "ALEFT")
 }
@@ -149,14 +147,14 @@ func paintTable(h H, _, _ float64) int {
 	box(h, 0, 0, w, headH, "247 248 250")
 	box(h, 0, headH-1, w, 1, edge)
 	for i, s := range []string{"名称", "大小", "修改时间", "状态"} {
-		caption(h, s, xs[i]+11, 6, xs[i+1]-xs[i]-14, 22, muted)
+		caption(h, s, xs[i]+px(11), px(6), xs[i+1]-xs[i]-px(14), px(22), muted)
 		if i == sorting {
 			sw, _ := iup.DrawGetTextSize(h, s)
-			x := xs[i] + sw + 18
-			for j := 0; j < 4; j++ {
-				y := 15 + j
+			x := xs[i] + sw + px(18)
+			for j := 0; j < px(4); j++ {
+				y := px(15) + j
 				if reverse {
-					y = 19 - j
+					y = px(19) - j
 				}
 				box(h, x-j, y, 2*j+1, 1, muted)
 			}
@@ -173,17 +171,17 @@ func paintTable(h H, _, _ float64) int {
 		} else if i == hover {
 			box(h, 0, y, w, itemH, "244 248 253")
 		}
-		iup.DrawImage(h, row.icon, 11, y+9, 19, 19)
+		iup.DrawImage(h, row.icon, px(11), y+px(9), px(19), px(19))
 		for j, t := range row.cells {
-			left, c := xs[j]+11, muted
+			left, c := xs[j]+px(11), muted
 			if j == 0 {
-				left += 28
+				left += px(28)
 				c = ink
 			}
 			if j == 3 && row.pending {
 				c = blueText
 			}
-			caption(h, t, left, y+8, xs[j+1]-left-6, 23, c)
+			caption(h, t, left, y+px(8), xs[j+1]-left-px(6), px(23), c)
 		}
 	}
 	return iup.DEFAULT

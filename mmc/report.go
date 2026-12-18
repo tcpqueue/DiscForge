@@ -32,7 +32,7 @@ func (d *Drive) readonly(profile int, reason error) (s Status, e error) {
 }
 func (d *Drive) Diagnostics() string {
 	var report strings.Builder
-	fmt.Fprintf(&report, "DiscForge 0.3.0   %s/%s   %s\n", runtime.GOOS, runtime.GOARCH, d.Path)
+	fmt.Fprintf(&report, "DiscForge 0.4.0   %s/%s   %s\n", runtime.GOOS, runtime.GOARCH, d.Path)
 	b := make([]byte, 36)
 	if e := d.cmd([]byte{0x12, 0, 0, 0, 36, 0}, b, false); e == nil {
 		fmt.Fprintf(&report, "厂商 %s    型号 %s    固件 %s\n", b[8:16], b[16:32], b[32:36])

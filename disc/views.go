@@ -32,27 +32,42 @@ func ReadSessions(r io.ReaderAt, starts []int, end int, recorded func(int, int) 
 	}
 	udfEnd := end
 	if lastI > lastU {
-		if lastI == 0 {
-			return nil, fmt.Errorf("无早期 UDF 轨道")
+		if recorded == nil {
+			return nil, fmt.Errorf("无法确认 UDF 的记录末端")
+		}
+		before := lastU
+		for j := lastU + 1; j < lastI; j++ {
+			iso, _, e := ScanSessions(r, []int{starts[j]})
+			if e != nil {
+				return nil, e
+			}
+			if iso {
+				break
+			}
+			before = j
 		}
 		var e error
-		udfEnd, e = recorded(lastI-1, starts[lastI-1])
+		udfEnd, e = recorded(before, starts[before])
 		if e != nil {
 			udfEnd = 0
 		}
 	}
 	var ud, is *Volume
 	var ue, ie error
-	if udfEnd > 0 {
-		ud, ue = OpenUDFAt(r, starts[firstU], udfEnd)
-		if ue != nil && firstU != lastU {
-			ud, ue = OpenUDFAt(r, starts[lastU], udfEnd)
-		}
+	if udfEnd > starts[lastU] && udfEnd <= end {
+		ud, ue = OpenUDFAt(r, starts[lastU], udfEnd)
 	}
 	if lastI < 0 {
+		if ud == nil && ue == nil {
+			return nil, fmt.Errorf("无法确认 UDF 目录")
+		}
 		if ue != nil {
 			return nil, ue
 		}
+		if lastU != len(starts)-1 && ud.v.plain {
+			ud.Partial = true
+		}
+		ud.enableMastered(starts)
 		return ud, nil
 	}
 	if lastI == lastU && ud != nil {

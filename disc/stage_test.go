@@ -78,6 +78,7 @@ func TestMixedSessionsRead(t *testing.T) {
 	if e := x.Build(&b, end, 65536); e != nil {
 		t.Fatal(e)
 	}
+	assertActiveSession(t, b.Bytes(), []int{0, end}, "ISO", "ISO目录", "UDF目录", func(i, l int) (int, error) { return end, nil })
 	q, e := ReadSessions(bytes.NewReader(b.Bytes()), []int{0, end}, b.Len()/B, func(i, l int) (int, error) { return end, nil })
 	if e != nil || !q.Mixed || q.Partial || len(q.Root.Kids) != 2 || q.CheckAppend() == nil {
 		t.Fatal(q, e)
@@ -143,6 +144,7 @@ func TestISOBeforeUDF(t *testing.T) {
 		tag(q, h(q, 0), start+at)
 	}
 	b.Write(tail.Bytes())
+	assertActiveSession(t, b.Bytes(), []int{0, start}, "UDF", "后写入.txt", "旧目录", nil)
 	data := bytes.NewReader(b.Bytes())
 	q, e := ReadSessions(data, []int{0, start}, b.Len()/B, nil)
 	if e != nil || q.Writable() || !q.Mixed || q.Partial || q.Root.Find("旧目录") == nil || q.Root.Find("后写入.txt") == nil {
@@ -151,5 +153,64 @@ func TestISOBeforeUDF(t *testing.T) {
 	var payload bytes.Buffer
 	if e = q.Root.Find("后写入.txt").Stream(data, &payload); e != nil || payload.String() != "latest" {
 		t.Fatal(e, payload.String())
+	}
+}
+
+func assertActiveSession(t *testing.T, raw []byte, starts []int, kind, kept, history string, recorded func(int, int) (int, error)) {
+	t.Helper()
+	end := len(raw) / B
+	q, e := ReadProject(bytes.NewReader(raw), starts, end, recorded)
+	if e != nil || q.HistoryTrack() != 2 || q.Mixed || !q.Writable() || q.Format != kind || q.Root.Find(kept) == nil || q.Root.Find(history) != nil {
+		t.Fatal("unexpected active session", e, q)
+	}
+	if e = q.CheckMedium(starts, end, recorded); e != nil {
+		t.Fatal(e)
+	}
+	if q.CheckMedium(starts, end+1, recorded) == nil {
+		t.Fatal("end change accepted")
+	}
+	if e = q.Root.Folder("本次追加"); e != nil {
+		t.Fatal(e)
+	}
+	f, e := os.CreateTemp(t.TempDir(), "session")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	next := end + 2048
+	if e = q.Prepare(f, next, 65536); e != nil {
+		t.Fatal(e)
+	}
+	part, e := os.ReadFile(f.Name())
+	if e != nil {
+		t.Fatal(e)
+	}
+	combined := make([]byte, next*B)
+	copy(combined, raw)
+	combined = append(combined, part...)
+	latest, e := ReadProject(bytes.NewReader(combined), append(starts, next), len(combined)/B, recorded)
+	if e != nil || latest.HistoryTrack() != 3 || latest.Format != kind || latest.Root.Find(kept) == nil || latest.Root.Find(history) != nil || latest.Root.Find("本次追加") == nil {
+		t.Fatal("failed to reopen", latest, e)
+	}
+	if kind == "UDF" {
+		var buf bytes.Buffer
+		if e = latest.Root.Find(kept).Stream(latest.R, &buf); e != nil || buf.String() != "latest" {
+			t.Fatal("payload changed", e)
+		}
+	}
+}
+func TestAmbiguousLast(t *testing.T) {
+	var b bytes.Buffer
+	for i := 0; i < 2; i++ {
+		v := New("ISO", "test")
+		if e := v.Build(&b, i*320, 65536); e != nil {
+			t.Fatal(e)
+		}
+	}
+	raw := b.Bytes()
+	copy(raw[(320+20)*B+1:], "NSR03")
+	v, e := ReadProject(bytes.NewReader(raw), []int{0, 320}, 640, nil)
+	if e != nil || v.Writable() || v.HistoryTrack() != 0 || v.CheckMedium([]int{0, 320}, 640, nil) == nil {
+		t.Fatal("ambiguous bridge accepted", e)
 	}
 }

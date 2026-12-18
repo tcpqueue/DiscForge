@@ -977,8 +977,28 @@ static int winDialogBaseProc(Ihandle* ih, UINT msg, WPARAM wp, LPARAM lp, LRESUL
       IupDestroy(ih);
       break;
     }
+  case WM_SHOWWINDOW:
+    if (wp && iupAttribGet(ih,"DF_AUTODPI"))
+    {
+      typedef UINT (WINAPI *DpiForWindowFn)(HWND);
+      DpiForWindowFn dpi = (DpiForWindowFn)GetProcAddress(GetModuleHandle(TEXT("user32.dll")), "GetDpiForWindow");
+      if (dpi) iupAttribSetInt(ih,"DF_WINDOWDPI",(int)dpi(ih->handle));
+    }
+    break;
   case WM_DPICHANGED:
     {
+      if (iupAttribGet(ih,"DF_AUTODPI") && lp && LOWORD(wp)>=72 && LOWORD(wp)<=576)
+      {
+        const RECT* suggested = (const RECT*)lp;
+        iupAttribSetInt(ih,"DF_WINDOWDPI",(int)LOWORD(wp));
+        /* The previous monitor's minimum must not constrain a move down. */
+        IupSetAttribute(ih,"MINSIZE","1x1");
+        SetWindowPos(ih->handle,NULL,suggested->left,suggested->top,
+                     suggested->right-suggested->left,suggested->bottom-suggested->top,
+                     SWP_NOZORDER|SWP_NOACTIVATE);
+        *result=0;
+        return 1;
+      }
       IupRefresh(ih);
       break;
     }

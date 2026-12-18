@@ -213,7 +213,7 @@ func review(title, text string, ask bool) bool {
 	ok := false
 	content := iup.Text().SetAttributes("MULTILINE=YES,READONLY=YES,EXPAND=YES,SCROLLBAR=YES").SetAttribute("VALUE", text)
 	done := func(name string, y bool) H {
-		return iup.Button(name).SetAttribute("PADDING", "14x5").SetCallback("ACTION", iup.ActionFunc(func(H) int { ok = y; return iup.CLOSE }))
+		return iup.Button(name).SetAttribute("PADDING", pixels(14, 5)).SetCallback("ACTION", iup.ActionFunc(func(H) int { ok = y; return iup.CLOSE }))
 	}
 	copyBtn := btn("复制", func() { c := iup.Clipboard(); c.SetAttribute("TEXT", text); c.Destroy() })
 	var line H
@@ -222,7 +222,7 @@ func review(title, text string, ask bool) bool {
 	} else {
 		line = row(copyBtn, iup.Fill(), done("继续", true), done("取消", false))
 	}
-	dlg := iup.Dialog(iup.Vbox(content, line).SetAttributes("MARGIN=14x12,GAP=8")).SetAttribute("TITLE", title).SetAttributes("RASTERSIZE=700x390,PARENTDIALOG=main")
+	dlg := iup.Dialog(iup.Vbox(content, line).SetAttributes(layout("MARGIN=14x12,GAP=8"))).SetAttribute("TITLE", title).SetAttributes(layout("RASTERSIZE=700x390,PARENTDIALOG=main"))
 	defer dlg.Destroy()
 	iup.Popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	return ok

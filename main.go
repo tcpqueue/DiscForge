@@ -18,7 +18,7 @@ import (
 
 type H = iup.Ihandle
 
-const title = "光盘工坊 - DiscForge"
+const title = "映刻 - DiscForge"
 
 var (
 	win, body, drive, format, label, files, crumb, summary, footer, bar H
@@ -84,14 +84,14 @@ func task(status string, fn func() error, done func()) {
 	}()
 }
 func btn(name string, action func()) H {
-	return iup.Button(name).SetAttributes("PADDING=10x5").SetCallback("ACTION", iup.ActionFunc(func(H) int {
+	return iup.Button(name).SetAttributes(layout("PADDING=10x5")).SetCallback("ACTION", iup.ActionFunc(func(H) int {
 		if !busy {
 			action()
 		}
 		return iup.DEFAULT
 	}))
 }
-func row(h ...H) H { return iup.Hbox(h...).SetAttributes("MARGIN=0x0,GAP=7,ALIGNMENT=ACENTER") }
+func row(h ...H) H { return scaled(iup.Hbox(h...), "MARGIN=0x0,GAP=7,ALIGNMENT=ACENTER") }
 func combo(names ...string) H {
 	q := iup.List().SetAttributes("DROPDOWN=YES,VISIBLECOLUMNS=8")
 	for i, a := range names {
@@ -160,7 +160,7 @@ func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 	if q.Format == "UDF" {
 		format.SetAttribute("VALUE", "2")
 		if q.Writable() {
-			format.SetAttribute("2", "UDF 2.01 VAT")
+			format.SetAttribute("2", q.FormatName())
 		} else {
 			format.SetAttribute("2", "UDF 只读")
 		}
@@ -234,6 +234,9 @@ func openImage(p string) {
 	})
 }
 func readViews(d *mmc.Drive, s mmc.Status) (*disc.Volume, error) {
+	if s.Writable() == nil && s.State == 1 && !s.Random() {
+		return disc.ReadProject(d, s.Starts, s.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) })
+	}
 	return disc.ReadSessions(d, s.Starts, s.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) })
 }
 func ensureSource() error {
@@ -284,7 +287,7 @@ func readDrive() {
 		}
 		return nil
 	}, func() {
-		if m.State != 0 && m.Writable() != nil {
+		if m.State != 0 && (m.Writable() != nil || !q.Writable()) {
 			mode = copyMode
 		} else if mode == imagesMode {
 			mode = dataMode
@@ -430,8 +433,8 @@ func burn() {
 	if !checkChanges() {
 		return
 	}
-	if vol.Mixed {
-		message("混合格式盘请转存到新盘。")
+	if vol.Mixed || vol.Partial {
+		message("合并或不完整目录请先转存到新盘。")
 		return
 	}
 	p := pick()
@@ -463,7 +466,13 @@ func burn() {
 	if check {
 		verifyText = "开启"
 	}
-	msg := fmt.Sprintf("目标 %s     格式 %s     卷标 %s\n\n%s\n速度 %s     回读校验 %s\n\n实验性写入尚未经实盘验证，请只用已备份的测试盘。写入不可撤销，隐藏不释放空间。", p, vol.Format, vol.Label, summary.GetAttribute("TITLE"), rates[prefs.rate], verifyText)
+	msg := fmt.Sprintf("目标 %s     格式 %s     卷标 %s\n\n%s\n速度 %s     回读校验 %s\n\n实验性写入存在失败风险，请只用已备份的测试盘。写入不可撤销，隐藏不释放空间。", p, vol.FormatName(), vol.Label, summary.GetAttribute("TITLE"), rates[prefs.rate], verifyText)
+	if vol.HistoryTrack() > 0 {
+		msg += fmt.Sprintf("\n\n混合盘将沿用第 %d 条轨道的 %s，仅保留当前列表中的文件。早期其他格式的独有文件留在原轨道，不会自动合并。", vol.HistoryTrack(), vol.FormatName())
+	}
+	if vol.MasteredSession() {
+		msg += "\n将新建独立的 UDF 1.02 会话，原会话保持只读。"
+	}
 	if medium.Random() {
 		if final {
 			message("可擦写盘请取消封盘。")
@@ -512,14 +521,11 @@ func burn() {
 			if e := ensureSource(); e != nil {
 				return e
 			}
-			iso, udf, err := disc.ScanSessions(vol.R, s.Starts)
-			if err != nil {
-				return err
+			d, ok := vol.R.(*mmc.Drive)
+			if !ok {
+				return fmt.Errorf("请重新读取目标光驱")
 			}
-			if iso && udf {
-				return fmt.Errorf("混合盘必须转存，已阻止写入")
-			}
-			if e := vol.CheckAppend(); e != nil {
+			if e := vol.CheckMedium(s.Starts, s.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) }); e != nil {
 				return e
 			}
 		}
@@ -573,7 +579,7 @@ func burn() {
 	})
 }
 func diagnose() {
-	t := sourceName + "\n" + vol.Format + "   " + vol.Label
+	t := sourceName + "\n" + vol.FormatName() + "   " + vol.Label
 	if dev != "" {
 		t += "\n" + medium.Report()
 		if e := medium.Writable(); e != nil {
@@ -609,6 +615,7 @@ func main() {
 	} else {
 		iup.SetGlobal("DEFAULTFONT", "Sans, 10")
 	}
+	initDPI()
 	initLog()
 	if logFile != nil {
 		defer logFile.Close()
@@ -628,6 +635,7 @@ func main() {
 	defer timer.Destroy()
 	timer.SetAttribute("TIME", "120")
 	timer.SetCallback("ACTION_CB", iup.TimerActionFunc(func(H) int {
+		monitorDPI()
 		select {
 		case fn := <-jobs:
 			fn()

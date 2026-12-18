@@ -11,70 +11,99 @@ import (
 func TestProfiles(t *testing.T) {
 	for _, profile := range []byte{9, 10, 0x11, 0x14, 0x15, 0x1b, 0x2b, 0x41} {
 		for _, seal := range []bool{false, true} {
-			t.Run(fmt.Sprintf("p%02x-final%t", profile, seal), func(t *testing.T) {
-				var store []byte
-				var commands []byte
-				var mode byte
-				d := Drive{write: true, mock: func(c, b []byte, out bool) error {
-					switch c[0] {
-					case 0x46:
-						b[7] = profile
-					case 0x51:
-						b[6] = 1
-					case 0x52:
-						b[2] = 1
-						b[6] = 64
-						b[7] = 1
-						be.PutUint32(b[16:], 3200)
-					case 0x5a:
-						b[8] = 5
-						b[9] = 50
-					case 0x55:
-						if b[8] != 5 || b[12] != 8 || !out {
-							t.Fatal("wrong mode")
+			for _, verify := range []bool{false, true} {
+				for _, speed := range []int{0, -1, -2, 2, 4, 8, 16} {
+					t.Run(fmt.Sprintf("p%02x-final%t-verify%t-speed%d", profile, seal, verify, speed), func(t *testing.T) {
+						var store []byte
+						var commands []byte
+						var mode byte
+						reads, rate := 0, 0
+						d := Drive{write: true, mock: func(c, b []byte, out bool) error {
+							switch c[0] {
+							case 0x46:
+								b[7] = profile
+							case 0x51:
+								b[6] = 1
+							case 0x52:
+								b[2] = 1
+								b[6] = 64
+								b[7] = 1
+								be.PutUint32(b[16:], 3200)
+							case 0x5a:
+								b[8] = 5
+								b[9] = 50
+							case 0x55:
+								if b[8] != 5 || b[12] != 8 || !out {
+									t.Fatal("wrong mode")
+								}
+								mode = b[11]
+							case 0xbb:
+								rate = int(be.Uint16(c[4:]))
+							case 0x2a:
+								if len(store) != int(be.Uint32(c[2:]))*B {
+									t.Fatal("offset")
+								}
+								store = append(store, b...)
+							case 0x35:
+							case 0x5b:
+								commands = append(commands, c[2])
+							case 0x28:
+								reads += len(b)
+								copy(b, store[int(be.Uint32(c[2:]))*B:])
+							default:
+								t.Fatalf("unexpected %x", c)
+							}
+							return nil
+						}}
+						s, e := d.Probe()
+						if e != nil {
+							t.Fatal(e)
 						}
-						mode = b[11]
-					case 0xbb:
-						if be.Uint16(c[4:]) != 65535 {
-							t.Fatal("speed")
+						f, e := os.CreateTemp(t.TempDir(), "session")
+						if e != nil {
+							t.Fatal(e)
 						}
-					case 0x2a:
-						if len(store) != int(be.Uint32(c[2:]))*B {
-							t.Fatal("offset")
+						defer f.Close()
+						if _, e = f.Write(bytes.Repeat([]byte("A"), 320*B)); e != nil {
+							t.Fatal(e)
 						}
-						store = append(store, b...)
-					case 0x35:
-					case 0x5b:
-						commands = append(commands, c[2])
-					case 0x28:
-						copy(b, store[int(be.Uint32(c[2:]))*B:])
-					default:
-						t.Fatalf("unexpected %x", c)
-					}
-					return nil
-				}}
-				s, e := d.Probe()
-				if e != nil {
-					t.Fatal(e)
+						if e = d.BurnVerified(s, f, seal, speed, verify, func(string) {}); e != nil {
+							t.Fatal(e)
+						}
+						if (s.minus() || s.CD()) && (mode == 0 || (mode&0xc0 == 0) != seal) {
+							t.Fatal("multisession mode", mode)
+						}
+						unit := 1385
+						if s.CD() {
+							unit = 176
+						} else if profile == 0x41 {
+							unit = 4495
+						}
+						expected := speed * unit
+						if speed == -1 {
+							expected = unit
+						}
+						if speed == -2 || expected > 65535 {
+							expected = 65535
+						}
+						if rate != expected || verify && reads != 320*B || !verify && reads != 0 {
+							t.Fatal("speed or read-back mismatch", rate, reads)
+						}
+						want := []byte{1, 2}
+						if s.CD() {
+							want = []byte{2}
+						} else if seal && !s.minus() {
+							want[1] = 6
+						}
+						if !bytes.Equal(commands, want) {
+							t.Fatal("close sequence", commands, want)
+						}
+						if len(commands) == 0 || len(store) != 320*B {
+							t.Fatal("no close")
+						}
+					})
 				}
-				f, e := os.CreateTemp(t.TempDir(), "session")
-				if e != nil {
-					t.Fatal(e)
-				}
-				defer f.Close()
-				if _, e = f.Write(bytes.Repeat([]byte("A"), 320*B)); e != nil {
-					t.Fatal(e)
-				}
-				if e = d.Burn(s, f, seal, -2, func(string) {}); e != nil {
-					t.Fatal(e)
-				}
-				if (s.minus() || s.CD()) && (mode == 0 || (mode&0xc0 == 0) != seal) {
-					t.Fatal("multisession mode", mode)
-				}
-				if len(commands) == 0 || len(store) != 320*B {
-					t.Fatal("no close")
-				}
-			})
+			}
 		}
 	}
 }

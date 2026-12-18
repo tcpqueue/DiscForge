@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=DiscForge
-Name[zh_CN]=光盘工坊
+Name[zh_CN]=映刻
 Comment=Create ISO9660 and UDF data discs
 Comment[zh_CN]=制作 ISO9660 和 UDF 数据光盘
 Exec=/usr/bin/discforge %f

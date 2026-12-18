@@ -83,8 +83,13 @@ func (v *Volume) Prepare(f *os.File, start, capacity int) (err error) {
 	var q *Volume
 	if v.Format == "ISO" {
 		q, e = OpenISO(r, start)
+	} else if v.MasteredSession() {
+		q, e = OpenUDFAt(r, start, end)
+		if e == nil {
+			_, e = q.inspectMaster()
+		}
 	} else {
-		q, e = OpenUDF(r, end)
+		q, e = OpenUDFAt(r, v.Start, end)
 	}
 	check(e)
 	verifyTree(copyV.Root, q.Root, r)
@@ -147,7 +152,9 @@ func (v *Volume) Save(path string) (err error) {
 	ok = true
 	return
 }
-func (v *Volume) Writable() bool { return !v.Mixed && (v.v == nil || (!v.v.plain && !v.v.protected)) }
+func (v *Volume) Writable() bool {
+	return v.MasteredSession() || !v.Mixed && !v.Partial && (v.v == nil || (!v.v.plain && !v.v.protected))
+}
 func (n *Node) Folder(a string) error {
 	if !valid(a) || n.Find(a) != nil || len(wide(a)) > 206 || len(a) > 255 {
 		return fmt.Errorf("名称无效、过长或已存在")
@@ -193,7 +200,14 @@ func (v *Volume) Recover(old []*Volume) int {
 }
 func (v *Volume) CheckAppend() (err error) {
 	defer caught(&err)
-	for _, start := range []int{0, v.Start} {
+	if v.Mixed || v.Partial {
+		return fmt.Errorf("合并或部分目录不能原盘追加")
+	}
+	starts := []int{0, v.Start}
+	if v.historyTrack > 0 {
+		starts = []int{v.Start}
+	}
+	for _, start := range starts {
 		for i := 16; i < 32; i++ {
 			id := string(read(v.R, start+i, B)[1:6])
 			if v.Format == "ISO" && (id == "NSR02" || id == "NSR03") {
@@ -207,8 +221,7 @@ func (v *Volume) CheckAppend() (err error) {
 	return
 }
 
-// ScanSessions reads session signatures, not payloads. A split ISO / UDF
-// disk must not be appended using either view alone.
+// ScanSessions reads session signatures, not payloads.
 func ScanSessions(r io.ReaderAt, starts []int) (hasISO, hasUDF bool, err error) {
 	defer caught(&err)
 	for _, l := range starts {

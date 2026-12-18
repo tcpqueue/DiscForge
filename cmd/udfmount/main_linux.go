@@ -56,7 +56,7 @@ func run() error {
 	}
 	defer os.Remove(dir)
 	flags := uintptr(syscall.MS_RDONLY | syscall.MS_NODEV | syscall.MS_NOSUID | syscall.MS_NOEXEC)
-	if e = syscall.Mount(dev, dir, "udf", flags, fmt.Sprintf("session=%d,iocharset=utf8", lba)); e != nil {
+	if e = syscall.Mount(dev, dir, "udf", flags, fmt.Sprintf("bs=2048,session=%d,iocharset=utf8", lba)); e != nil {
 		return e
 	}
 	defer syscall.Unmount(dir, syscall.MNT_DETACH)

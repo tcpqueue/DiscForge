@@ -81,13 +81,15 @@ type Node struct {
 	digest       []byte
 }
 type Volume struct {
-	Mixed         bool
-	Partial       bool
-	Root          *Node
-	Label, Format string
-	Start, End    int
-	R             io.ReaderAt
-	v             *vat
+	historyTrack, historyEnd int
+	historyFormat            string
+	Mixed                    bool
+	Partial                  bool
+	Root                     *Node
+	Label, Format            string
+	Start, End               int
+	R                        io.ReaderAt
+	v                        *vat
 }
 
 func New(format, label string) *Volume {
@@ -294,7 +296,11 @@ func (v *Volume) Build(out io.Writer, start, capacity int) (err error) {
 		a.iso(v)
 	} else {
 		need(v.Format == "UDF", "不支持此格式")
-		a.udf(v, capacity)
+		if v.MasteredSession() {
+			a.addMastered(v, capacity)
+		} else {
+			a.udf(v, capacity)
+		}
 	}
 	need(a.pos <= capacity, "光盘空间不足")
 	return

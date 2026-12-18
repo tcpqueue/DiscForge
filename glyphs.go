@@ -8,6 +8,7 @@ import (
 // Shared 24-unit grid for the small native toolbar and file-type images.
 func glyph(kind string, n int, c uint32) H {
 	const ss = 4
+	n = px(n)
 	side := n * ss
 	p := make([]uint32, side*side)
 	sample := func(col uint32, hit func(x, y float64) bool) {
@@ -156,15 +157,28 @@ func glyph(kind string, n int, c uint32) H {
 	}
 	return iup.ImageRGBA(n, n, pixels)
 }
+
+var icons = map[int]map[string]H{}
+
+func cacheGlyph(key, kind string, n int, c uint32) {
+	size := px(n)
+	if icons[size] == nil {
+		icons[size] = map[string]H{}
+	}
+	if icons[size][key] == 0 {
+		icons[size][key] = glyph(kind, n, c)
+	}
+	iup.SetHandle(key, icons[size][key])
+}
 func installGlyphs() {
 	for _, kind := range []string{"data", "image", "copy", "tool", "log", "add", "folder", "up", "undo", "menu", "eject", "refresh", "options", "export", "delete"} {
-		iup.SetHandle("df-"+kind, glyph(kind, 18, 0x435067))
+		cacheGlyph("df-"+kind, kind, 18, 0x435067)
 		if kind == "data" || kind == "image" || kind == "copy" {
-			iup.SetHandle("on-"+kind, glyph(kind, 18, 0xffffff))
+			cacheGlyph("on-"+kind, kind, 18, 0xffffff)
 		}
 	}
 	for k, col := range map[string]uint32{"dir": 1, "file": 0x95a5b9, "sheet": 0x2aad78, "word": 0x4788ef, "pdf": 0xe96359, "picture": 0x9269d8} {
-		iup.SetHandle("row-"+k, glyph(k, 19, col))
+		cacheGlyph("row-"+k, k, 19, col)
 	}
-	iup.SetHandle("df-logo", glyph("logo", 26, 0xffffff))
+	cacheGlyph("df-logo", "logo", 26, 0xffffff)
 }

@@ -21,19 +21,46 @@ func manage() {
 	var dlg H
 	var result string
 	action := func(name string) H {
-		return iup.Button(name).SetAttribute("PADDING", "12x6").SetCallback("ACTION", iup.ActionFunc(func(H) int { result = name; return iup.CLOSE }))
+		return iup.Button(name).SetAttribute("PADDING", pixels(12, 6)).SetCallback("ACTION", iup.ActionFunc(func(H) int { result = name; return iup.CLOSE }))
 	}
 	sessionButton := action("按首个 UDF 会话挂载…")
 	if runtime.GOOS != "linux" {
 		sessionButton.SetAttributes("FLOATING=YES,VISIBLE=NO")
 	}
-	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("浏览其他轨道"), action("恢复长文件名"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action("擦除 / 格式化可擦写盘"), action("取消")).SetAttributes("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL")
+	combined := action("合并查看各格式（只读）")
+	if vol.HistoryTrack() == 0 {
+		combined.SetAttributes("FLOATING=YES,VISIBLE=NO")
+	}
+	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("浏览其他轨道"), combined, action("恢复长文件名"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action("擦除 / 格式化可擦写盘"), action("取消")).SetAttributes(layout("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL"))
 	dlg = iup.Dialog(box)
 	dlg.SetAttribute("TITLE", "光驱工具")
 	defer dlg.Destroy()
 	iup.Popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	switch result {
 	case "", "取消":
+		return
+	case "合并查看各格式（只读）":
+		if !resetOK() || p != dev {
+			return
+		}
+		d, ok := vol.R.(*mmc.Drive)
+		if !ok {
+			return
+		}
+		var q *disc.Volume
+		task("读取各格式目录…", func() error {
+			if e := ensureSource(); e != nil {
+				return e
+			}
+			var e error
+			q, e = disc.ReadSessions(d, medium.Starts, medium.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) })
+			return e
+		}, func() {
+			reader = nil
+			mode = copyMode
+			replace(q, d, p, "合并只读目录", medium)
+			watching = false
+		})
 		return
 	case "读出挂载目录并合并":
 		importMounted(p)
@@ -123,7 +150,7 @@ func history() {
 	opts.SetAttributes("VALUE=1,VISIBLECOLUMNS=26")
 	ok := false
 	goBtn := iup.Button("浏览").SetCallback("ACTION", iup.ActionFunc(func(H) int { ok = true; return iup.CLOSE }))
-	dlg := iup.Dialog(iup.Vbox(opts, goBtn).SetAttributes("GAP=10,MARGIN=16x16")).SetAttribute("TITLE", "只读历史目录")
+	dlg := iup.Dialog(iup.Vbox(opts, goBtn).SetAttributes(layout("GAP=10,MARGIN=16x16"))).SetAttribute("TITLE", "只读历史目录")
 	defer dlg.Destroy()
 	iup.Popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	if !ok {
@@ -167,13 +194,13 @@ func askName() string {
 	input := iup.Text().SetAttributes("VISIBLECOLUMNS=35").SetAttribute("VALUE", time.Now().Format("2006-01-02"))
 	value := ""
 	ok := iup.Button("确定").SetCallback("ACTION", iup.ActionFunc(func(H) int { value = val(input); return iup.CLOSE }))
-	dlg := iup.Dialog(iup.Vbox(input, ok).SetAttributes("GAP=8,MARGIN=12x12")).SetAttribute("TITLE", "新建目录")
+	dlg := iup.Dialog(iup.Vbox(input, ok).SetAttributes(layout("GAP=8,MARGIN=12x12"))).SetAttribute("TITLE", "新建目录")
 	defer dlg.Destroy()
 	iup.Popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	return value
 }
 func saveImage(p string) {
-	if vol.Mixed {
+	if vol.Mixed || vol.Partial {
 		message("混合盘请先转存为新项目。")
 		return
 	}
@@ -183,6 +210,18 @@ func saveImage(p string) {
 				return e
 			}
 			return vol.Save(p)
+		}, func() { savedImage(p) })
+		return
+	}
+	if vol.MasteredSession() || vol.HistoryTrack() > 0 || !vol.Writable() {
+		if !confirm("将当前可见内容另存为独立的只读 UDF 镜像，不修改原盘。") {
+			return
+		}
+		task("正在另存只读 UDF 镜像…", func() error {
+			if e := ensureSource(); e != nil {
+				return e
+			}
+			return vol.MasterUDF(p)
 		}, func() { savedImage(p) })
 		return
 	}

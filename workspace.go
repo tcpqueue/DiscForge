@@ -43,9 +43,9 @@ func secondary(s string) H { return textLabel(s).SetAttribute("FGCOLOR", muted) 
 func tint(parent H, c string) H {
 	return iup.BackgroundBox(parent).SetAttribute("BGCOLOR", c).SetAttribute("BACKCOLOR", c).SetAttribute("BACKIMAGE", "df-pixel").SetAttributes("BORDER=NO,EXPAND=YES")
 }
-func spacer(w, h int) H { return iup.Space().SetAttribute("RASTERSIZE", fmt.Sprintf("%dx%d", w, h)) }
+func spacer(w, h int) H { return raster(iup.Space(), w, h) }
 func flat(s, icon, tip string, f func()) H {
-	b := iup.FlatButton(s).SetAttributes("BORDERWIDTH=0,PADDING=8x5,SPACING=6,FOCUSFEEDBACK=YES,ALIGNMENT=ACENTER:ACENTER")
+	b := scaled(iup.FlatButton(s), "BORDERWIDTH=0,PADDING=8x5,SPACING=6,FOCUSFEEDBACK=YES,ALIGNMENT=ACENTER:ACENTER")
 	b.SetAttribute("BGCOLOR", white).SetAttribute("FGCOLOR", ink).SetAttribute("HLCOLOR", "238 242 247").SetAttribute("PSCOLOR", "224 232 243")
 	if icon != "" {
 		b.SetAttribute("IMAGE", "df-"+icon)
@@ -62,7 +62,7 @@ func flat(s, icon, tip string, f func()) H {
 	return b
 }
 func iconButton(icon, tip string, fn func()) H {
-	return flat("", icon, tip, fn).SetAttribute("RASTERSIZE", "32x32")
+	return raster(flat("", icon, tip, fn), 32, 32)
 }
 func changeMode(i int) {
 	defer iup.SetFocus(files)
@@ -78,11 +78,12 @@ func changeMode(i int) {
 	refresh()
 }
 func sidebarUI() H {
-	name := iup.Label("光盘工坊").SetAttribute("FGCOLOR", ink).SetAttribute("BGCOLOR", sidebar).SetAttributes("FONTSTYLE=Bold,FONTSIZE=12")
+	name := iup.Label("映刻").SetAttribute("FGCOLOR", ink).SetAttribute("BGCOLOR", sidebar).SetAttributes("FONTSTYLE=Bold,FONTSIZE=12")
 	logo := iup.Label("").SetAttribute("IMAGE", "df-logo").SetAttribute("BGCOLOR", sidebar)
-	brand := row(spacer(6, 0), logo, name).SetAttribute("GAP", 9)
+	brandText = name
+	brand := scaled(row(spacer(6, 0), logo, name), "GAP=9")
 	side := func(s, icon string, f func()) H {
-		return flat(s, icon, "", f).SetAttributes("RASTERSIZE=160x40,ALIGNMENT=ALEFT:ACENTER,PADDING=14x5,SPACING=11").SetAttribute("BGCOLOR", sidebar).SetAttribute("HLCOLOR", "228 233 240")
+		return scaled(flat(s, icon, "", f), "RASTERSIZE=160x40,ALIGNMENT=ALEFT:ACENTER,PADDING=14x5,SPACING=11").SetAttribute("BGCOLOR", sidebar).SetAttribute("HLCOLOR", "228 233 240")
 	}
 	for i := range nav {
 		j := i
@@ -96,7 +97,7 @@ func sidebarUI() H {
 		}
 		review("操作日志", s, false)
 	})
-	col := iup.Vbox(brand, spacer(0, 20), nav[0], nav[1], nav[2], iup.Fill(), tools, logs).SetAttributes("MARGIN=12x18,GAP=4")
+	col := scaled(iup.Vbox(brand, spacer(0, 20), nav[0], nav[1], nav[2], iup.Fill(), tools, logs), "MARGIN=12x18,GAP=4")
 	return tint(col, sidebar).SetAttribute("EXPAND", "VERTICAL")
 }
 
@@ -196,9 +197,9 @@ func configure() {
 	a, b, c := option("封盘，之后不能再追加", prefs.seal), option("刻录后回读校验", prefs.verify), option("完成后弹出光盘", prefs.eject)
 	ok := false
 	done := func(text string, apply bool) H {
-		return iup.Button(text).SetAttributes("PADDING=14x4").SetCallback("ACTION", iup.ActionFunc(func(H) int { ok = apply; return iup.CLOSE }))
+		return scaled(iup.Button(text), "PADDING=14x4").SetCallback("ACTION", iup.ActionFunc(func(H) int { ok = apply; return iup.CLOSE }))
 	}
-	dlg := iup.Dialog(iup.Vbox(row(iup.Label("刻录速度"), iup.Fill(), rate), b, c, a, spacer(0, 5), row(iup.Fill(), done("取消", false), done("确定", true))).SetAttributes("MARGIN=22x20,GAP=15")).SetAttributes("PARENTDIALOG=main,RESIZE=NO").SetAttribute("TITLE", "刻录设置")
+	dlg := iup.Dialog(iup.Vbox(row(iup.Label("刻录速度"), iup.Fill(), rate), b, c, a, spacer(0, 5), row(iup.Fill(), done("取消", false), done("确定", true))).SetAttributes(layout("MARGIN=22x20,GAP=15"))).SetAttributes("PARENTDIALOG=main,RESIZE=NO").SetAttribute("TITLE", "刻录设置")
 	defer dlg.Destroy()
 	iup.Popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	if ok {
@@ -251,7 +252,7 @@ func primaryAction() {
 	default:
 		if pick() == "" || imagePath != "" {
 			save()
-		} else if dev != "" && medium.Writable() != nil && vol.End > 0 {
+		} else if dev != "" && (medium.Writable() != nil || !vol.Writable()) && vol.End > 0 {
 			export(true, true)
 		} else {
 			burn()
@@ -259,21 +260,23 @@ func primaryAction() {
 	}
 }
 func bottomUI() H {
-	formLabel = textLabel("刻录目标").SetAttribute("RASTERSIZE", "82x30")
-	driveBox = row(drive.SetAttribute("RASTERSIZE", "265x34"), iconButton("refresh", "刷新并读取光盘", refreshMedia), iconButton("eject", "弹出光盘", ejectDrive))
-	imageName = iup.Text().SetAttributes("READONLY=YES,RASTERSIZE=265x34")
+	formLabel = raster(textLabel("刻录目标"), 82, 30)
+	driveBox = row(raster(drive, 265, 34), iconButton("refresh", "刷新并读取光盘", refreshMedia), iconButton("eject", "弹出光盘", ejectDrive))
+	imageName = scaled(iup.Text(), "READONLY=YES,RASTERSIZE=265x34")
 	imageBox = row(imageName, flat("浏览…", "", "打开已有镜像文件", chooseImage))
 	line1 := row(formLabel, driveBox, imageBox, iup.Fill())
-	formatBox = row(textLabel("光盘名称").SetAttribute("RASTERSIZE", "82x30"), label.SetAttribute("RASTERSIZE", "179x34"), format.SetAttribute("RASTERSIZE", "143x34"))
-	copyTo = combo("电脑文件夹", "新光盘（先转存）").SetAttribute("RASTERSIZE", "265x34")
+	formatBox = row(raster(textLabel("光盘名称"), 82, 30), raster(label, 179, 34), raster(format, 143, 34))
+	copyTo = raster(combo("电脑文件夹", "新光盘（先转存）"), 265, 34)
 	copyTo.SetCallback("VALUECHANGED_CB", iup.ValueChangedFunc(func(H) int { updatePrimary(); return iup.DEFAULT }))
-	copyBox = row(textLabel("复制到").SetAttribute("RASTERSIZE", "82x30"), copyTo)
+	copyBox = row(raster(textLabel("复制到"), 82, 30), copyTo)
 	settings = flat("设置", "options", "刻录速度、封盘、校验与弹出", configure)
-	primary = flat("开始刻录", "", "", primaryAction).SetAttributes("RASTERSIZE=120x38,FONTSTYLE=Bold").SetAttribute("BGCOLOR", accent).SetAttribute("HLCOLOR", "36 111 220").SetAttribute("PSCOLOR", "25 93 195").SetAttribute("FGCOLOR", white)
+	primary = scaled(flat("开始刻录", "", "", primaryAction), "RASTERSIZE=120x38,FONTSTYLE=Bold").SetAttribute("BGCOLOR", accent).SetAttribute("HLCOLOR", "36 111 220").SetAttribute("PSCOLOR", "25 93 195").SetAttribute("FGCOLOR", white)
 	line2 := row(formatBox, copyBox, iup.Fill(), settings, primary)
-	return iup.Vbox(line1, line2).SetAttributes("MARGIN=0x0,GAP=10")
+	return scaled(iup.Vbox(line1, line2), "MARGIN=0x0,GAP=10")
 }
 func buildUI() {
+	bindingLayout = true
+	defer func() { bindingLayout = false }()
 	installGlyphs()
 	iup.SetHandle("df-pixel", iup.ImageRGBA(1, 1, []byte{0, 0, 0, 0}))
 	drive = combo()
@@ -282,9 +285,9 @@ func buildUI() {
 	label = iup.Text().SetAttribute("VALUE", today())
 	files = fileView()
 	heading = textLabel(navTitle[0]).SetAttributes("FONTSIZE=16,FONTSTYLE=Bold")
-	footer = secondary("").SetAttributes("EXPAND=HORIZONTAL,RASTERSIZE=1x24")
+	footer = scaled(secondary(""), "EXPAND=HORIZONTAL,RASTERSIZE=1x24")
 	header := row(heading, spacer(10, 1), footer, iconButton("menu", "更多操作", projectMenu))
-	crumb = textLabel("根目录").SetAttributes("EXPAND=HORIZONTAL,RASTERSIZE=1x28")
+	crumb = scaled(textLabel("根目录"), "EXPAND=HORIZONTAL,RASTERSIZE=1x28")
 	upButton = iconButton("up", "返回上一级", up)
 	addButton = flat("添加文件", "add", "添加一个或多个文件", pickFiles)
 	folderButton = iconButton("folder", "添加文件夹", addDir)
@@ -292,24 +295,24 @@ func buildUI() {
 	exportButton = iconButton("export", "导出所选", selectExport)
 	undoButton = iconButton("undo", "撤销上一次编辑", undoEdit)
 	toolsRow = row(upButton, crumb, addButton, folderButton, exportButton, removeButton, undoButton)
-	toolsRow.SetAttribute("GAP", 4)
-	target = secondary("").SetAttributes("EXPAND=HORIZONTAL,RASTERSIZE=1x24")
+	scaled(toolsRow, "GAP=4")
+	target = scaled(secondary(""), "EXPAND=HORIZONTAL,RASTERSIZE=1x24")
 	summary = secondary("")
 	usage = secondary("")
-	bar = iup.ProgressBar().SetAttributes("EXPAND=NO,RASTERSIZE=110x6")
+	bar = scaled(iup.ProgressBar(), "EXPAND=NO,RASTERSIZE=110x6")
 	capacityRow = row(summary, target, bar, usage)
-	hint = secondary("").SetAttributes("EXPAND=HORIZONTAL,RASTERSIZE=1x22").SetAttribute("FGCOLOR", "163 88 16")
-	bottomLine = iup.Canvas().SetAttributes("CANFOCUS=NO,BORDER=NO,EXPAND=HORIZONTAL,RASTERSIZE=x1").SetCallback("ACTION", iup.CanvasActionFunc(func(h H, _, _ float64) int {
+	hint = scaled(secondary(""), "EXPAND=HORIZONTAL,RASTERSIZE=1x22").SetAttribute("FGCOLOR", "163 88 16")
+	bottomLine = scaled(iup.Canvas(), "CANFOCUS=NO,BORDER=NO,EXPAND=HORIZONTAL,RASTERSIZE=x1").SetCallback("ACTION", iup.CanvasActionFunc(func(h H, _, _ float64) int {
 		iup.DrawBegin(h)
 		w, _ := iup.DrawGetSize(h)
-		box(h, 0, 0, w, 1, edge)
+		box(h, 0, 0, w, px(1), edge)
 		iup.DrawEnd(h)
 		return iup.DEFAULT
 	}))
 	bottomPanel = bottomUI()
-	content := iup.Vbox(header, toolsRow, files, capacityRow, hint, bottomLine, bottomPanel).SetAttributes("MARGIN=24x20,GAP=10")
-	body = iup.Hbox(sidebarUI(), tint(content, white)).SetAttributes("GAP=0,MARGIN=0x0")
-	win = iup.Dialog(body).SetAttributes("RASTERSIZE=980x660,MINSIZE=875x540,RESIZE=YES").SetAttribute("TITLE", title).SetAttribute("ICON", "df-logo")
+	content := scaled(iup.Vbox(header, toolsRow, files, capacityRow, hint, bottomLine, bottomPanel), "MARGIN=24x20,GAP=10")
+	body = scaled(iup.Hbox(sidebarUI(), tint(content, white)), "GAP=0,MARGIN=0x0")
+	win = iup.Dialog(body).SetAttributes(windowSize()).SetAttribute("DF_AUTODPI", "YES").SetAttribute("TITLE", title).SetAttribute("ICON", "df-logo")
 	iup.SetHandle("main", win)
 	win.SetCallback("K_ANY", iup.KAnyFunc(shortcut))
 	win.SetCallback("CLOSE_CB", iup.CloseFunc(func(H) int {
@@ -371,7 +374,7 @@ func updatePrimary() {
 			if imagePath != "" {
 				text = "保存镜像"
 			}
-		} else if dev != "" && medium.Writable() != nil && vol.End > 0 {
+		} else if dev != "" && (medium.Writable() != nil || !vol.Writable()) && vol.End > 0 {
 			text = "转存新盘"
 		}
 	}
@@ -424,7 +427,7 @@ func updateWorkspace(count, total, pending int) {
 	formLabel.SetAttribute("TITLE", caption)
 	visible(formatBox, mode != copyMode && has)
 	visible(copyBox, mode == copyMode)
-	visible(settings, mode == dataMode && !image && (dev == "" || medium.Writable() == nil))
+	visible(settings, mode == dataMode && !image && (dev == "" || medium.Writable() == nil && vol.Writable()))
 	enable(format, vol.End == 0)
 	enable(label, has)
 	text := fmt.Sprintf("%d 个文件    %s", count, size(total))
@@ -472,9 +475,13 @@ func updateWorkspace(count, total, pending int) {
 	case dev != "" && medium.Open:
 		note = "末次会话未关闭。请先导出文件，再检查修复条件。"
 	case vol.Mixed:
-		note = "混合格式光盘仅可导出或转存。"
+		note = "合并视图或末次格式不明确，仅可导出或转存。"
 	case mode == dataMode && dev != "" && medium.Writable() != nil:
 		note = "此盘无法追加，可以转存到新盘。"
+	case mode == dataMode && vol.HistoryTrack() > 0:
+		note = fmt.Sprintf("混合盘沿用第 %d 条轨道的 %s。早期文件可在光驱工具中查看。", vol.HistoryTrack(), vol.FormatName())
+	case mode == dataMode && dev != "" && !vol.Writable():
+		note = "当前文件系统仅可读取，请转存到新盘。"
 	case mode == dataMode && used > capacity:
 		note = "超出参考容量，请核对目标介质。"
 	}
