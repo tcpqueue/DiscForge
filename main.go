@@ -215,6 +215,7 @@ func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 	medium = s
 	stack = []*disc.Node{q.Root}
 	prefs.seal = false
+	advancedBD = false
 	sourceName = name
 	label.SetAttribute("VALUE", q.Label)
 	showFormats(q)
@@ -283,8 +284,7 @@ func openImage(p string) {
 	})
 }
 func readViews(d *mmc.Drive, s mmc.Status) (*disc.Volume, error) {
-	project := s.Writable() == nil && s.State == 1 && !s.Random()
-	return disc.ReadDirectory(d, s.Starts, s.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) }, project)
+	return d.ReadProject(s)
 }
 func ensureSource() error {
 	if offlineSource != "" {
@@ -328,6 +328,12 @@ func readDrive() {
 // A successful automatic probe transfers the handle to this task.
 // Manual reads and pre-write checks always obtain a fresh status.
 func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
+	loadTarget(p, d, m, nil)
+}
+
+// A click before the background scan finishes must probe the medium before
+// displaying a confirmation. Never burn an existing directory on this click.
+func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 	attach := canAttachDisc()
 	reconnect := offlineSource != ""
 	var q, original *disc.Volume
@@ -387,6 +393,9 @@ func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
 			return
 		}
 		acceptDisc(p, d, m, q, original, renamed, attach)
+		if onBlank != nil && attach && pick() == p && dev == p && m.State == 0 && m.Writable() == nil {
+			onBlank()
+		}
 	})
 }
 
@@ -395,11 +404,21 @@ func acceptDisc(p string, r io.Closer, m mmc.Status, q, original *disc.Volume, r
 	nextPoll = time.Now().Add(discPollInterval)
 	name := p + "   " + m.String()
 	if attach && m.State == 0 {
-		// No directory to merge. Preserve all choices and undo history.
+		// Apply the BD recommendation only to an untouched empty project.
+		if dev != p || medium.Key != m.Key {
+			advancedBD = false
+		}
+		if m.BluRay() && len(vol.Root.Kids) == 0 && !dirtyProject() && baselineRevision == 0 {
+			if vol.SetUDFRevision(0x250) == nil {
+				showFormats(vol)
+				baselineRevision = 0x250
+			}
+		}
 		if reader != nil {
 			reader.Close()
 		}
 		dev, reader, medium, sourceName = p, r, m, name
+		refresh()
 		notify(m.Report())
 		return
 	}
@@ -409,6 +428,9 @@ func acceptDisc(p string, r io.Closer, m mmc.Status, q, original *disc.Volume, r
 		mode = copyMode
 	} else if mode == imagesMode {
 		mode = dataMode
+	}
+	if m.State == 0 && m.BluRay() && q.End == 0 && len(q.Root.Kids) == 0 {
+		_ = q.SetUDFRevision(0x250)
 	}
 	replace(q, r, p, name, m)
 	if keepLabel {
@@ -522,7 +544,7 @@ func export(all, transfer bool) {
 			watching = false
 			replace(q, nil, "", "转存副本   "+dir, mmc.Status{})
 			changed = true
-			message("已转存至 " + dir + "。请换空白 DVD+R，选择目标光驱后点击“开始刻录”。")
+			message("已转存至 " + dir + "。请换受支持的空白盘，选择目标光驱后点击“开始刻录”。")
 		}
 		notify("已导出至 " + dir)
 		if !transfer {
@@ -573,6 +595,11 @@ func burn() {
 		message("请先重新连接原光盘。")
 		return
 	}
+	if dev == "" && canAttachDisc() && pick() != "" && !polling && len(vol.Root.Kids) > 0 {
+		watching = true
+		loadTarget(pick(), nil, mmc.Status{}, burn)
+		return
+	}
 	syncInput()
 	if !checkChanges() {
 		return
@@ -594,7 +621,7 @@ func burn() {
 		message("光驱正在刷新，请稍后重试。")
 		return
 	}
-	if dev != p && dev != "" || dev == "" && vol.End > 0 {
+	if dev != p || reader == nil {
 		message("请先转存为新项目，或选择原光驱。")
 		return
 	}
@@ -602,30 +629,34 @@ func burn() {
 		message("请添加文件")
 		return
 	}
-	final := prefs.seal
+	final, check := effectiveOptions(medium)
 	after := prefs.eject
 	rate := []int{0, -1, -2, 2, 4, 8, 16}[prefs.rate]
-	check := prefs.verify
 	verifyText := "关闭"
-	if dev != "" && medium.Random() {
-		check = true
-	}
 	if check {
 		verifyText = "开启"
 	}
-	msg := fmt.Sprintf("目标 %s     格式 %s     卷标 %s\n\n%s\n速度 %s     回读校验 %s\n\n请确认已备份重要数据。写入不可撤销，隐藏文件不会释放空间。", p, vol.FormatName(), vol.Label, summary.GetAttribute("TITLE"), rates[prefs.rate], verifyText)
+	msg := fmt.Sprintf("目标 %s     格式 %s     卷标 %s\n\n%s\n速度 %s     回读校验 %s\n\n请确认已备份重要数据。写入不可撤销，隐藏文件不会释放空间。", p, recordingFormat(), vol.Label, summary.GetAttribute("TITLE"), rates[prefs.rate], verifyText)
 	if vol.HistoryTrack() > 0 {
 		msg += fmt.Sprintf("\n\n混合盘将沿用第 %d 条轨道的 %s，仅保留当前列表中的文件。早期其他格式的独有文件留在原轨道，不会自动合并。", vol.HistoryTrack(), vol.FormatName())
+	}
+	if dev != "" && vol.Format == "UDF" {
+		if e := checkFormat(medium, vol.UDFRevision(), final); e != nil {
+			message(e.Error())
+			return
+		}
+		if medium.NonStandardBD(vol.UDFRevision()) {
+			msg += "\n\n兼容性提示：此蓝光盘推荐 UDF 2.50。所选版本在其他设备上可能无法读取，也不会启用蓝光伪覆写。"
+		}
+		if medium.Random() {
+			msg += "\n新数据和目录副本通过校验后才会切换目录。已隐藏或替换的文件仍占用空间。"
+		}
 	}
 	if vol.MasteredSession() {
 		msg += "\n将新建独立的 " + vol.FormatName() + " 会话，原会话保持只读。"
 	}
 	if dev != "" && medium.Random() {
-		if final {
-			message("可擦写盘请取消封盘。")
-			return
-		}
-		msg += "\n可随机写入的盘片会强制回读校验，再更新原目录。"
+		msg += "\n可随机写入的盘片始终执行回读校验，不封盘。"
 	} else if final {
 		msg += "\n\n已选择封盘，之后不能再追加。"
 	} else {
@@ -636,34 +667,9 @@ func burn() {
 	}
 	released := false
 	taskWithFailure("检查目标盘…", func() error {
-		var s mmc.Status
-		if dev != "" {
-			s = medium
-		} else {
-			d, e := mmc.Open(p, false)
-			if e != nil {
-				return e
-			}
-			s, e = d.Probe()
-			d.Close()
-			if e != nil {
-				return e
-			}
-			if s.Random() {
-				check = true
-			}
-			if s.State != 0 {
-				if e := ensureSource(); e != nil {
-					return e
-				}
-				return fmt.Errorf("新项目只能写入空白盘，请先读取光盘再追加")
-			}
-		}
+		s := medium
 		if e := s.Writable(); e != nil {
 			return e
-		}
-		if vol.Format == "UDF" && s.Profile != 0x1b {
-			return fmt.Errorf("UDF 实盘写入目前限单层 DVD+R，其他介质请选 ISO9660")
 		}
 		if !vol.Writable() {
 			return fmt.Errorf("该 UDF 盘受保护或分区不支持追加，请转存")
@@ -686,15 +692,14 @@ func burn() {
 		}
 		defer os.Remove(f.Name())
 		defer f.Close()
-		post("生成独立的追加会话并校验…")
-		if e = vol.Prepare(f, s.Next, s.Next+s.Free); e != nil {
+		post("生成刻录数据并校验…")
+		recording, e := s.PrepareRecording(vol, f, final)
+		if e != nil {
 			return e
 		}
-		if dev != "" {
-			released = true
-			if e = reader.Close(); e != nil {
-				return e
-			}
+		released = true
+		if e = reader.Close(); e != nil {
+			return e
 		}
 		d, e := mmc.Open(p, true)
 		if e != nil {
@@ -703,7 +708,7 @@ func burn() {
 		defer d.Close()
 		d.Progress = reportProgress
 		post("正在复查光盘和写入位置…")
-		if e = d.BurnVerified(s, f, final, rate, check, post); e != nil {
+		if e = d.WriteRecording(recording, rate, check, post); e != nil {
 			return e
 		}
 		if after {

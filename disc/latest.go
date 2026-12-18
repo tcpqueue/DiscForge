@@ -73,6 +73,9 @@ func (v *Volume) FormatName() string {
 		return "ISO9660"
 	}
 	name := RevisionName(v.UDFRevision())
+	if v.RandomWritable() {
+		return name + " 可追加"
+	}
 	if v.v != nil && v.v.plain && !v.MasteredSession() {
 		return name + " 只读"
 	}

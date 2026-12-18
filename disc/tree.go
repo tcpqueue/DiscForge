@@ -83,6 +83,8 @@ type Node struct {
 	sourceInfo   os.FileInfo
 }
 type Volume struct {
+	trackBlock               int // set only on a private recording clone
+	random                   *RandomUDF
 	Progress                 Progress
 	historyTrack, historyEnd int
 	historyFormat            string
@@ -326,7 +328,8 @@ func (a *writer) files(v *Volume) {
 }
 func (v *Volume) Build(out io.Writer, start, capacity int) (err error) {
 	defer caught(&err)
-	need(start >= v.End && (start%16 == 0 || v.Format == "ISO"), "写入位置不安全")
+	need(v.random == nil, "随机写入 UDF 请使用专用目录更新流程")
+	need(start >= v.End && (start%16 == 0 || v.trackBlock == 1 || v.Format == "ISO"), "写入位置不安全")
 	check(v.ValidateLabel())
 	need(capacity >= start && capacity <= 1<<31-1, "目标容量异常")
 	available := capacity - start

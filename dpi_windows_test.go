@@ -35,6 +35,7 @@ func TestWindowDPI(t *testing.T) {
 	defer win.Destroy()
 	checkFirstInsert(t)
 	checkDriveRemoval(t)
+	checkBDChoices(t)
 	u := syscall.NewLazyDLL("user32.dll")
 	titlePtr, _ := syscall.UTF16PtrFromString(name)
 	hwnd, _, _ := u.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(titlePtr)))
@@ -444,4 +445,45 @@ func checkDriveRemoval(t *testing.T) {
 		}
 	}
 	t.Log("device loss, original-disc undo, blank target failure and initial discovery OK")
+}
+func checkBDChoices(t *testing.T) {
+	t.Helper()
+	defer func() { replace(blank(), nil, "", "", mmc.Status{}); setDrives(nil) }()
+	for _, profile := range []int{0x41, 0x43} {
+		replace(blank(), nil, "", "", mmc.Status{})
+		setDrives([]string{"test-drive"})
+		s := mmc.Status{Profile: profile, Valid: true, Free: 4096, Total: 4096, Track: 1}
+		acceptDisc("test-drive", nil, s, blank(), nil, 0, true)
+		if selectedRevision() != 0x250 || dirtyProject() || advancedBD {
+			t.Fatal("blank BD did not default to 2.50")
+		}
+		saved := prefs
+		prefs.seal, prefs.verify = true, false
+		seal, verify := effectiveOptions(s)
+		prefs = saved
+		if s.Random() && (seal || !verify || recordingFormat() != "UDF 2.50（随机写入）") || !s.Random() && (!seal || verify || recordingFormat() != "UDF 2.50 VAT") {
+			t.Fatal("wrong effective options or layout", recordingFormat())
+		}
+		for i, rev := range formatRevisions {
+			if rev == 0 {
+				continue
+			}
+			format.SetAttribute("VALUE", i+1)
+			if (checkFormat(s, projectRevision(), false) == nil) != (rev == 0x250) {
+				t.Fatalf("missing BD warning %x", rev)
+			}
+			advancedBD = true
+			if checkFormat(s, projectRevision(), false) != nil {
+				t.Fatalf("advanced BD choice %x blocked", rev)
+			}
+			advancedBD = false
+		}
+		advancedBD = true
+		s.Key[0]++
+		acceptDisc("test-drive", nil, s, blank(), nil, 0, true)
+		if advancedBD || selectedRevision() != 0x260 {
+			t.Fatal("advanced BD preference leaked or explicit choice changed")
+		}
+	}
+	t.Log("BD default, six UDF choices, advanced warning and disc-change reset OK")
 }

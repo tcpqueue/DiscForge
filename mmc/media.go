@@ -3,6 +3,7 @@ package mmc
 import (
 	"bytes"
 	"crypto/sha256"
+	"discforge/disc"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -14,7 +15,7 @@ func (s Status) minus() bool { return s.Profile == 0x11 || s.Profile == 0x14 || 
 func (s Status) plus() bool  { return s.Profile == 0x1b || s.Profile == 0x2b }
 func (s Status) Random() bool {
 	switch s.Profile {
-	case 0x12, 0x13, 0x1a, 0x43:
+	case 0x12, 0x13, 0x1a, 0x2a, 0x43:
 		return true
 	}
 	return false
@@ -177,6 +178,21 @@ func (d *Drive) randomStatus(s Status, info []byte) (Status, error) {
 	s.State = 2
 	s.End = cap
 	desc := h[16*B:]
+	if string(desc[1:6]) == "BEA01" {
+		p, err := disc.InspectRandomUDF(d, cap)
+		if err != nil {
+			// Foreign, incomplete or inconsistent UDF layouts stay readable.
+			d.sampleUDF(hash, 0, cap, desc)
+			copy(s.Key[:], hash.Sum(nil))
+			return s, nil
+		}
+		hash.Write(p.Key[:])
+		copy(s.Key[:], hash.Sum(nil))
+		s.randomUDF = &p
+		s.End, s.Next, s.Free = p.End, p.End, disc.RandomLimit(cap)-p.End
+		s.State, s.Valid = 1, true
+		return s, nil
+	}
 	if string(desc[:7]) != "\x01CD001\x01" {
 		return s, nil
 	}
@@ -238,6 +254,9 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 		return fmt.Errorf("介质发生变化或只读")
 	}
 	if s.Unformatted {
+		if s.Profile == 0x2a {
+			return fmt.Errorf("双层 DVD+RW 请先用光驱厂商工具格式化")
+		}
 		f, e := d.get(0x23, 0, 0, 252)
 		if e != nil {
 			return e

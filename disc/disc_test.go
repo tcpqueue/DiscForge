@@ -166,7 +166,7 @@ func TestLongNameRecovery(t *testing.T) {
 }
 func TestLargeFile(t *testing.T) {
 	if os.Getenv("LARGE") == "" {
-		t.Skip("set LARGE=1 to stream 4 GiB")
+		t.Skip("set LARGE=1 to stream 5 GiB")
 	}
 	dir := t.TempDir()
 	name := filepath.Join(dir, "大文件.bin")
@@ -174,7 +174,7 @@ func TestLargeFile(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = f.Truncate(1<<32 + 41); e != nil {
+	if e = f.Truncate(5<<30 + 41); e != nil {
 		t.Fatal(e)
 	}
 	f.Close()
@@ -187,7 +187,7 @@ func TestLargeFile(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if e = v.Prepare(out, 0, 2295104); e != nil {
+		if e = v.Prepare(out, 0, maxUDFImageBlocks); e != nil {
 			t.Fatal(kind, e)
 		}
 		out.Close()

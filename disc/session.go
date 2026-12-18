@@ -71,12 +71,22 @@ func (j joined) ReadAt(p []byte, off int64) (int, error) {
 	}
 	return j.base.ReadAt(p, off)
 }
-func (v *Volume) Prepare(f *os.File, start, capacity int) (err error) {
+func (v *Volume) Prepare(f *os.File, start, capacity int) error {
+	return v.PrepareTrack(f, start, capacity, 16)
+}
+
+// CD track starts need not be multiples of 16. Blu-ray transfers require
+// whole 32-sector clusters, including the final VAT descriptor.
+func (v *Volume) PrepareTrack(f *os.File, start, capacity, block int) (err error) {
+	if (block != 1 && block != 16 && block != 32) || start < 0 || start%block != 0 {
+		return fmt.Errorf("光驱报告的轨道起点未按写入块对齐")
+	}
 	if capacity-start < 320 {
 		return fmt.Errorf("剩余容量不足")
 	}
 	defer caught(&err)
 	copyV := v.Clone()
+	copyV.trackBlock = block
 	check(copyV.Build(f, start, capacity))
 	v.Progress.Stage("正在同步并检查会话目录")
 	check(f.Sync())
@@ -131,6 +141,11 @@ func verifyTree(root *Node, reopened *Volume, r io.ReaderAt, report Progress) {
 	}
 	verify(root, reopened.Root)
 }
+
+// Images are not limited by a single-layer DVD. Physical recordings
+// always use the drive's NWA and capacity, never this image bound.
+const maxUDFImageBlocks = 70000000
+
 func (v *Volume) Save(path string) (err error) {
 	defer caught(&err)
 	tmp, e := os.CreateTemp(filepath.Dir(path), ".disc-*")
@@ -138,7 +153,7 @@ func (v *Volume) Save(path string) (err error) {
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	start := (v.End + 15) &^ 15
-	capacity := 2295104
+	capacity := maxUDFImageBlocks
 	if v.Format == "ISO" {
 		capacity = 2147483647
 	}
@@ -176,7 +191,7 @@ func (v *Volume) Save(path string) (err error) {
 	return
 }
 func (v *Volume) Writable() bool {
-	return v.MasteredSession() || !v.Mixed && !v.Partial && (v.v == nil || (!v.v.plain && !v.v.protected))
+	return v.RandomWritable() || v.MasteredSession() || !v.Mixed && !v.Partial && (v.v == nil || (!v.v.plain && !v.v.protected))
 }
 func (n *Node) Folder(a string) error {
 	if !valid(a) || n.Find(a) != nil || len(wide(a)) > 206 || len(a) > 255 {
@@ -226,13 +241,14 @@ func (v *Volume) CheckAppend() (err error) {
 	if v.Mixed || v.Partial {
 		return fmt.Errorf("合并或部分目录不能原盘追加")
 	}
-	starts := []int{0, v.Start}
-	if v.historyTrack > 0 {
-		starts = []int{v.Start}
+	starts := []int{v.Start}
+	if v.historyTrack == 0 && v.Start != 0 {
+		starts = append(starts, 0)
 	}
 	for _, start := range starts {
-		for i := 16; i < 32; i++ {
-			id := string(read(v.R, start+i, B)[1:6])
+		signatures := read(v.R, start+16, 16*B)
+		for i := 0; i < len(signatures); i += B {
+			id := string(signatures[i+1 : i+6])
 			if v.Format == "ISO" && (id == "NSR02" || id == "NSR03") {
 				return fmt.Errorf("检测到 UDF，拒绝写入 ISO 会话")
 			}
