@@ -139,6 +139,12 @@ func paintTable(h H, _, _ float64) int {
 	viewW, viewH = iup.DrawGetSize(h)
 	w := viewW
 	box(h, 0, 0, w, viewH, white)
+	if empty() && busy {
+		h.SetAttribute("DRAWTEXTALIGNMENT", "ACENTER")
+		caption(h, current.stage, 0, viewH/2-px(12), w, px(24), muted)
+		h.SetAttribute("DRAWTEXTALIGNMENT", "ALEFT")
+		return iup.DEFAULT
+	}
 	if empty() {
 		drawEmpty(h)
 		return iup.DEFAULT

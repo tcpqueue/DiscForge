@@ -69,7 +69,34 @@ func TestBurn(t *testing.T) {
 			if scenario == "closed" {
 				d.write = false
 			}
+			written, verified := int64(0), int64(0)
+			d.Progress = func(stage string, n, total int64) {
+				if total != int64(len(data)) || n < 0 || n > total {
+					t.Fatal(stage, n, total)
+				}
+				switch stage {
+				case "正在写入光盘":
+					if n != int64(len(storage)) || n < written {
+						t.Fatal("premature write progress", n)
+					}
+					written = n
+				case "正在回读校验光盘":
+					if written != total || n < verified {
+						t.Fatal("premature verify progress", n)
+					}
+					verified = n
+				default:
+					t.Fatal(stage)
+				}
+			}
 			e = d.Burn(s, f, scenario == "final", 0, func(string) {})
+			if scenario == "ok" || scenario == "final" {
+				if verified != int64(len(data)) {
+					t.Fatal("incomplete progress")
+				}
+			} else if verified != 0 {
+				t.Fatal("verified corrupt or unwritten data")
+			}
 			switch scenario {
 			case "ok", "final":
 				want := byte(2)

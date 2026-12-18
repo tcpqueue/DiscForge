@@ -188,10 +188,10 @@ func TestVerifyModified(t *testing.T) {
 	old.Root.Kids = []*Node{{Name: "file", Time: sampleModified}}
 	q := old.Clone()
 	q.Root.Kids[0].Time = q.Root.Kids[0].Time.Truncate(time.Second)
-	verifyTree(old.Root, q, nil)
+	verifyTree(old.Root, q, nil, nil)
 	q.Root.Kids[0].Time = q.Root.Kids[0].Time.Add(time.Hour)
 	var err error
-	func() { defer caught(&err); verifyTree(old.Root, q, nil) }()
+	func() { defer caught(&err); verifyTree(old.Root, q, nil, nil) }()
 	if err == nil {
 		t.Fatal("a shifted timestamp passed read-back verification")
 	}

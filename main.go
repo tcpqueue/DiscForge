@@ -72,14 +72,12 @@ func notify(s string) {
 	footer.SetAttribute("TIP", s)
 	last = time.Now()
 }
-func post(s string) { jobs <- func() { notify(s) } }
+func post(s string) { reportProgress(s, 0, 0) }
 func task(status string, fn func() error, done func()) {
 	if busy {
 		return
 	}
-	busy = true
-	body.SetAttribute("ACTIVE", "NO")
-	notify(status)
+	beginTask(status)
 	go func() {
 		var e error
 		defer func() {
@@ -87,8 +85,7 @@ func task(status string, fn func() error, done func()) {
 				e = fmt.Errorf("%v", x)
 			}
 			jobs <- func() {
-				busy = false
-				body.SetAttribute("ACTIVE", "YES")
+				endTask()
 				if e != nil {
 					notify("操作未完成\n" + e.Error())
 					message(e.Error())
@@ -96,7 +93,9 @@ func task(status string, fn func() error, done func()) {
 					notify("操作完成")
 					done()
 				}
-				refresh()
+				if !busy {
+					refresh()
+				}
 			}
 		}()
 		e = fn()
@@ -140,11 +139,14 @@ func pick() string {
 	}
 	return ""
 }
-func drives() { setDrives(mmc.Drives()); previousFailed = ""; nextPoll = time.Time{} }
+
+var updatingDrives bool
 
 var known []string
 
 func setDrives(a []string) {
+	updatingDrives = true
+	defer func() { updatingDrives = false }()
 	old := pick()
 	keepImage := drive.GetAttribute("VALUESTRING") == imageChoice
 	known = a
@@ -248,10 +250,8 @@ func openImage(p string) {
 	})
 }
 func readViews(d *mmc.Drive, s mmc.Status) (*disc.Volume, error) {
-	if s.Writable() == nil && s.State == 1 && !s.Random() {
-		return disc.ReadProject(d, s.Starts, s.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) })
-	}
-	return disc.ReadSessions(d, s.Starts, s.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) })
+	project := s.Writable() == nil && s.State == 1 && !s.Random()
+	return disc.ReadDirectory(d, s.Starts, s.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) }, project)
 }
 func ensureSource() error {
 	if d, ok := vol.R.(*mmc.Drive); ok {
@@ -274,22 +274,28 @@ func readDrive() {
 	if !resetOK() {
 		return
 	}
-	var q *disc.Volume
-	var d *mmc.Drive
-	var m mmc.Status
 	watching = true
-	task("读取介质和轨道…", func() error {
+	loadDrive(p, nil, mmc.Status{})
+}
+
+// A successful automatic probe transfers the handle to this task.
+// Manual reads and pre-write checks always obtain a fresh status.
+func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
+	var q *disc.Volume
+	task("正在读取介质和轨道…", func() error {
 		var e error
-		d, e = mmc.Open(p, false)
-		if e != nil {
-			return e
+		if d == nil {
+			d, e = mmc.Open(p, false)
+			if e != nil {
+				return e
+			}
+			m, e = d.Probe()
+			if e != nil {
+				d.Close()
+				return e
+			}
 		}
-		m, e = d.Probe()
-		if e != nil {
-			d.Close()
-			return e
-		}
-		post(m.String())
+		post("正在读取光盘目录…")
 		if m.State == 0 {
 			q = blank()
 		} else {
@@ -307,6 +313,7 @@ func readDrive() {
 			mode = dataMode
 		}
 		replace(q, d, p, p+"   "+m.String(), m)
+		nextPoll = time.Now().Add(4 * time.Second)
 		notify(m.Report())
 	})
 }
@@ -364,6 +371,7 @@ func export(all, transfer bool) {
 		return
 	}
 	var dir string
+	var ejectError error
 	q := blank()
 	task("正在导出到新目录…", func() error {
 		var e error
@@ -374,8 +382,9 @@ func export(all, transfer bool) {
 		if e != nil {
 			return e
 		}
+		meter := exportMeter(list)
 		for _, n := range list {
-			if e = n.Export(vol.R, dir); e != nil {
+			if e = n.ExportTo(vol.R, dir, meter); e != nil {
 				return fmt.Errorf("已导出部分内容至 %s\n%v", dir, e)
 			}
 			if transfer {
@@ -384,15 +393,19 @@ func export(all, transfer bool) {
 				}
 			}
 		}
+		if transfer && dev != "" {
+			if d, ok := reader.(*mmc.Drive); ok {
+				post("正在弹出光盘…")
+				if err := d.Eject(); err != nil {
+					ejectError = err
+				}
+			}
+		}
 		return nil
 	}, func() {
 		if transfer {
-			if dev != "" {
-				if d, ok := reader.(*mmc.Drive); ok {
-					if e := d.Eject(); e != nil {
-						notify(e.Error())
-					}
-				}
+			if ejectError != nil {
+				notify(ejectError.Error())
 			}
 			mode = dataMode
 			watching = false
@@ -575,10 +588,13 @@ func burn() {
 			return fmt.Errorf("无法独占光驱，请先卸载挂载目录并重新读取：%w", e)
 		}
 		defer d.Close()
+		d.Progress = reportProgress
+		post("正在复查光盘和写入位置…")
 		if e = d.BurnVerified(s, f, final, rate, check, post); e != nil {
 			return e
 		}
 		if after {
+			post("正在弹出光盘…")
 			if e = d.Eject(); e != nil {
 				post("写入完成，自动弹出失败")
 				after = false
@@ -614,6 +630,7 @@ func diagnose() {
 	review("项目信息", t, false)
 }
 func main() {
+	started := time.Now()
 	// The SP1 GTK file chooser looks up XDG_CURRENT_DESKTOP unconditionally.
 	// Keep real desktop identities, and set a neutral fallback for bare X sessions.
 	if runtime.GOOS == "linux" {
@@ -655,29 +672,24 @@ func main() {
 	}()
 	timer := iup.Timer()
 	defer timer.Destroy()
-	timer.SetAttribute("TIME", "120")
+	timer.SetAttribute("TIME", "60")
 	timer.SetCallback("ACTION_CB", iup.TimerActionFunc(func(H) int {
 		if modalDepth != 0 {
 			return iup.DEFAULT
 		}
 		monitorDPI()
-		select {
-		case fn := <-jobs:
-			fn()
-		default:
-			poll()
-			if !busy && !last.IsZero() && time.Since(last) > 7*time.Second {
-				footer.SetAttribute("TITLE", "")
-				last = time.Time{}
-			}
-			if busy && time.Since(last) > 90*time.Second {
-				footer.SetAttribute("FGCOLOR", "190 45 30").SetAttribute("TITLE", "超过 90 秒没有进度，请检查光驱，写入期间请勿拔线。")
-			}
-		}
+		dispatchJobs()
 		return iup.DEFAULT
 	}))
 	timer.SetAttribute("RUN", "YES")
+	if watching {
+		notify("正在查找光驱…")
+		poll()
+	}
 	if len(os.Args) > 1 {
+		if os.Args[1] == "--acceptance" || os.Args[1] == "--smoke" {
+			fmt.Println("DF-WINDOW", time.Since(started))
+		}
 		if len(os.Args) == 4 && os.Args[1] == "--acceptance" {
 			if e := acceptance(os.Args[2], os.Args[3]); e != nil {
 				log.Fatal(e)
@@ -695,6 +707,14 @@ func main() {
 			fmt.Println("UI OK")
 			return
 		}
+		go func() {
+			paths := mmc.Drives()
+			jobs <- func() {
+				if len(known) == 0 {
+					setDrives(paths)
+				}
+			}
+		}()
 		openImage(os.Args[1])
 	}
 	iup.MainLoop()

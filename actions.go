@@ -57,7 +57,7 @@ func manage() {
 				return e
 			}
 			var e error
-			q, e = disc.ReadSessions(d, medium.Starts, medium.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) })
+			q, e = disc.ReadDirectory(d, medium.Starts, medium.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) }, false)
 			return e
 		}, func() {
 			reader = nil
@@ -133,6 +133,7 @@ func manage() {
 			}
 			defer d.Close()
 			if erase && status.Random() {
+				d.Progress = reportProgress
 				return d.Initialize(status, post)
 			}
 			return d.Maintenance(status, erase)
@@ -257,6 +258,9 @@ func saveImage(p string) {
 	}, func() { savedImage(p) })
 }
 func smokeCheck() error {
+	if e := checkActivity(); e != nil {
+		return e
+	}
 	dir, e := os.MkdirTemp("", "discforge-ui-")
 	if e != nil {
 		return e
@@ -314,12 +318,14 @@ func savedImage(p string) {
 var nextPoll time.Time
 var polling bool
 var previousFailed string
+var scannedDrives bool
 
 func poll() {
 	if busy || polling || !watching || mode == imagesMode || time.Now().Before(nextPoll) {
 		return
 	}
 	p := pick()
+	id := taskID
 	old := dev
 	key := medium.Key
 	polling = true
@@ -327,26 +333,41 @@ func poll() {
 	go func() {
 		a := mmc.Drives()
 		var s mmc.Status
+		var d *mmc.Drive
 		var err error
 		if p != "" {
 			// Background probes must never launch a privilege prompt.
-			d, e := mmc.OpenQuiet(p)
-			err = e
-			if e == nil {
+			d, err = mmc.OpenQuiet(p)
+			if err == nil {
 				err = d.Ready()
 				if err == nil {
 					s, err = d.Probe()
 				}
-				d.Close()
 			}
 		}
 		jobs <- func() {
+			defer func() {
+				if d != nil {
+					d.Close()
+				}
+			}()
 			polling = false
-			if busy || !watching || p != pick() || old != dev || key != medium.Key {
+			nextPoll = time.Now().Add(4 * time.Second)
+			if busy || taskID != id || mode == imagesMode || !watching || p != pick() || old != dev || key != medium.Key {
 				return
 			}
+			if !scannedDrives && len(a) == 0 {
+				notify("未检测到光驱，可创建或打开镜像。")
+			}
+			scannedDrives = true
 			if strings.Join(a, "|") != strings.Join(known, "|") {
+				initial := len(known) == 0 && !dirtyProject()
 				setDrives(a)
+				if initial && len(a) > 0 {
+					drive.SetAttribute("VALUE", 1)
+					notify("正在检测光盘…")
+				}
+				updatePrimary()
 				nextPoll = time.Time{}
 				return
 			}
@@ -377,7 +398,9 @@ func poll() {
 				return
 			}
 			previousFailed = fmt.Sprint(s.Key)
-			readDrive()
+			ready := d
+			d = nil
+			loadDrive(p, ready, s)
 		}
 	}()
 }

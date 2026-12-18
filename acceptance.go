@@ -11,6 +11,47 @@ import (
 	"time"
 )
 
+// Hold the worker at each stage until the real UI timer has processed it.
+// A blocked event loop or a disabled file list fails the offline smoke test.
+func checkActivity() error {
+	release := make(chan struct{})
+	defer close(release)
+	complete := false
+	task("读取测试", func() error {
+		for i := 0; i < 10000; i++ {
+			reportProgress("写入测试", int64(i), 10000)
+		}
+		<-release
+		reportProgress("校验测试", 1, 2)
+		<-release
+		return nil
+	}, func() { complete = true })
+	deadline := time.Now().Add(12 * time.Second)
+	step := 0
+	for !complete && time.Now().Before(deadline) {
+		iup.LoopStep()
+		if !busy {
+			continue
+		}
+		if step == 0 && current.stage == "写入测试" && current.done == 9999 || step == 1 && current.stage == "校验测试" && current.done == 1 {
+			if (win.GetInt("VISIBLE") != 0 && activity.GetInt("VISIBLE") == 0) || files.GetInt("ACTIVE") == 0 || label.GetInt("ACTIVE") != 0 || drive.GetInt("ACTIVE") != 0 || format.GetInt("ACTIVE") != 0 {
+				return fmt.Errorf("任务控件状态异常 window=%s progress=%s list=%s panel=%s label=%s", win.GetAttribute("VISIBLE"), activity.GetAttribute("VISIBLE"), files.GetAttribute("ACTIVE"), bottomPanel.GetAttribute("ACTIVE"), label.GetAttribute("ACTIVE"))
+			}
+			select {
+			case release <- struct{}{}:
+				step++
+			default:
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !complete || step != 2 || busy || activity.GetInt("VISIBLE") != 0 || label.GetInt("ACTIVE") == 0 || drive.GetInt("ACTIVE") == 0 {
+		return fmt.Errorf("后台任务或界面响应测试失败，阶段 %d", step)
+	}
+	fmt.Println("DF-ACTIVITY OK")
+	return nil
+}
+
 // Explicit offline guest check. Use only a dedicated read-only test disc.
 // All generated data is kept in a newly created directory.
 func acceptance(dir, device string) error {
@@ -123,6 +164,9 @@ func acceptance(dir, device string) error {
 	if device == "-" {
 		return nil
 	}
+	t := time.Now()
+	paths = mmc.Drives()
+	fmt.Println("DF-ENUMERATE", len(paths), time.Since(t))
 	d, e := mmc.Open(device, false)
 	if e != nil {
 		return e
@@ -130,7 +174,9 @@ func acceptance(dir, device string) error {
 	defer d.Close()
 	d.Ready()
 	fmt.Println("DF-INQUIRY", strings.Split(d.Diagnostics(), "\n")[1])
+	t = time.Now()
 	s, e := d.Probe()
+	fmt.Println("DF-PROBE", time.Since(t))
 	if e != nil {
 		return e
 	}
@@ -138,7 +184,9 @@ func acceptance(dir, device string) error {
 	if s.Writable() == nil {
 		return fmt.Errorf("请使用只读测试盘")
 	}
+	t = time.Now()
 	q, e := readViews(d, s)
+	fmt.Println("DF-DIRECTORY", time.Since(t))
 	if e != nil {
 		return e
 	}

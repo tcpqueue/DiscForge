@@ -83,6 +83,7 @@ type Node struct {
 	sourceInfo   os.FileInfo
 }
 type Volume struct {
+	Progress                 Progress
 	historyTrack, historyEnd int
 	historyFormat            string
 	newRevision              int
@@ -237,19 +238,23 @@ func (n *Node) Stream(r io.ReaderAt, out io.Writer) error {
 	}
 	return nil
 }
-func (n *Node) Export(r io.ReaderAt, dst string) (err error) {
+func (n *Node) Export(r io.ReaderAt, dst string) error {
+	return n.ExportTo(r, dst, nil)
+}
+
+func (n *Node) ExportTo(r io.ReaderAt, dst string, meter *Meter) (err error) {
 	defer caught(&err)
 	need(valid(n.Name), "不安全的导出路径："+n.Name)
 	p := filepath.Join(dst, n.Name)
 	if n.Dir {
 		check(os.Mkdir(p, 0755))
 		for _, k := range n.Kids {
-			check(k.Export(r, p))
+			check(k.ExportTo(r, p, meter))
 		}
 	} else {
 		f, e := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		check(e)
-		e = n.Stream(r, f)
+		e = n.Stream(r, meter.Track(f))
 		ce := f.Close()
 		if e != nil || ce != nil {
 			os.Remove(p)
@@ -268,8 +273,9 @@ func (n *Node) Export(r io.ReaderAt, dst string) (err error) {
 }
 
 type writer struct {
-	out io.Writer
-	pos int
+	meter *Meter
+	out   io.Writer
+	pos   int
 }
 
 func (a *writer) put(b []byte) int {
@@ -292,7 +298,7 @@ func (a *writer) files(v *Volume) {
 			return
 		}
 		hash := sha256.New()
-		dest := io.MultiWriter(a.out, hash)
+		dest := a.meter.Track(io.MultiWriter(a.out, hash))
 		check(n.Stream(v.R, dest))
 		n.digest = hash.Sum(nil)
 		a.pad(n.Size)
@@ -314,14 +320,18 @@ func (v *Volume) Build(out io.Writer, start, capacity int) (err error) {
 	check(v.ValidateLabel())
 	need(capacity >= start && capacity <= 1<<31-1, "目标容量异常")
 	available := capacity - start
+	var total int64
 	v.Root.Walk(func(n *Node) {
 		if !n.Dir && (n.Source != "" || n.Inline != nil || n.repack) {
 			need(n.Size >= 0 && int64(n.Size) <= int64(available)*B, "源文件超出剩余容量")
 			available -= blocks(n.Size)
+			if !v.MasteredSession() || n.Source != "" || n.repack {
+				total += int64(n.Size)
+			}
 		}
 	})
 	v.Root.link()
-	a := &writer{out, start}
+	a := &writer{out: out, pos: start, meter: v.Progress.Start("正在生成镜像数据", total)}
 	if v.Format == "ISO" {
 		a.iso(v)
 	} else {

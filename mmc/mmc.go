@@ -20,7 +20,9 @@ type Drive struct {
 	File  *os.File
 	Path  string
 	write bool
-	mock  func([]byte, []byte, bool) error
+	// Optional byte counters. The string callback remains available to CLI clients.
+	Progress func(stage string, done, total int64)
+	mock     func([]byte, []byte, bool) error
 }
 
 func (d *Drive) Close() error {
@@ -211,8 +213,14 @@ func (d *Drive) Probe() (s Status, err error) {
 			}
 			return s, fmt.Errorf("未找到完整数据轨道")
 		}
+		b := make([]byte, B)
+		prev := -1
 		for _, l := range []int{16, s.Start + 16, s.End - 1} {
-			b := make([]byte, B)
+			if l == prev {
+				hash.Write(b)
+				continue
+			} // preserve the medium fingerprint
+			prev = l
 			if _, e = d.ReadAt(b, int64(l)*B); e != nil {
 				if s.Open && s.sequential() {
 					return d.openTrackStatus(s, info)
@@ -258,6 +266,15 @@ func (d *Drive) closeTrack(n int, final bool) error {
 	}
 	return d.cmd(cmd, nil, false)
 }
+func (d *Drive) transfer(stage string, blocks, total int, last *time.Time, status func(string)) {
+	if d.Progress != nil {
+		d.Progress(stage, int64(blocks)*B, int64(total)*B)
+	} else if status != nil && (blocks == total || time.Since(*last) >= time.Second) {
+		status(fmt.Sprintf("%s  %d%%", stage, 100*blocks/total))
+		*last = time.Now()
+	}
+}
+
 func (d *Drive) Burn(expect Status, f *os.File, final bool, speed int, progress func(string)) error {
 	return d.BurnVerified(expect, f, final, speed, true, progress)
 }
@@ -304,22 +321,23 @@ func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, v
 	}
 	b := make([]byte, B*blocks)
 	last := time.Time{}
+	d.transfer("正在写入光盘", 0, count, &last, progress)
 	for n := 0; n < count; n += blocks {
 		if _, e = io.ReadFull(f, b); e != nil {
 			return e
 		}
 
-		if time.Since(last) > time.Second {
-			progress(fmt.Sprintf("写入中  %d%%", 100*n/count))
-			last = time.Now()
-		}
 		if e = d.writeBlocks(s.Next+n, b); e != nil {
 			return fmt.Errorf("写入扇区 %d 失败，可能已部分写入：%w", s.Next+n, e)
 		}
+		d.transfer("正在写入光盘", n+blocks, count, &last, progress)
 	}
-	progress("正在同步缓存和关闭会话，请勿断电")
+	progress("正在同步光驱缓存，请勿断电")
 	if e = d.cmd([]byte{0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil, false); e != nil {
 		return e
+	}
+	if !s.Random() {
+		progress("正在关闭会话，请勿断电")
 	}
 	if e = d.finish(s, final); e != nil {
 		return e
@@ -327,7 +345,8 @@ func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, v
 	if !verify && !s.Random() {
 		return nil
 	}
-	progress("正在逐扇区回读校验")
+	last = time.Time{}
+	d.transfer("正在回读校验光盘", 0, count, &last, progress)
 	if _, e = f.Seek(0, 0); e != nil {
 		return e
 	}
@@ -342,10 +361,7 @@ func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, v
 		if !bytes.Equal(b, got) {
 			return fmt.Errorf("已写入，回读不匹配：%d", s.Next+n)
 		}
-		if time.Since(last) > time.Second {
-			progress(fmt.Sprintf("回读校验  %d%%", 100*n/count))
-			last = time.Now()
-		}
+		d.transfer("正在回读校验光盘", n+blocks, count, &last, progress)
 	}
 	if s.Random() && s.Next > 0 {
 		progress("校验完成，切换 ISO 目录")

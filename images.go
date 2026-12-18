@@ -97,7 +97,7 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 		return "", e
 	}
 	backup = out.Name()
-	_, e = io.CopyN(out, io.NewSectionReader(r, 0, st.Size()), st.Size())
+	_, e = io.CopyN(v.Progress.Start("正在备份原镜像", st.Size()).Track(out), io.NewSectionReader(r, 0, st.Size()), st.Size())
 	if e == nil {
 		e = out.Sync()
 	}

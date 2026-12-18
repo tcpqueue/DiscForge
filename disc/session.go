@@ -78,6 +78,7 @@ func (v *Volume) Prepare(f *os.File, start, capacity int) (err error) {
 	defer caught(&err)
 	copyV := v.Clone()
 	check(copyV.Build(f, start, capacity))
+	v.Progress.Stage("正在同步并检查会话目录")
 	check(f.Sync())
 	st, e := f.Stat()
 	check(e)
@@ -96,10 +97,17 @@ func (v *Volume) Prepare(f *os.File, start, capacity int) (err error) {
 	}
 	check(e)
 	need(q.UDFRevision() == v.UDFRevision(), "回读的文件系统版本与所选版本不同")
-	verifyTree(copyV.Root, q, r)
+	verifyTree(copyV.Root, q, r, v.Progress)
 	return
 }
-func verifyTree(root *Node, reopened *Volume, r io.ReaderAt) {
+func verifyTree(root *Node, reopened *Volume, r io.ReaderAt, report Progress) {
+	var total int64
+	root.Walk(func(n *Node) {
+		if n.digest != nil {
+			total += int64(n.Size)
+		}
+	})
+	meter := report.Start("正在校验文件内容和目录", total)
 	precision := time.Microsecond
 	if reopened.Format == "ISO" {
 		precision = time.Second
@@ -112,7 +120,7 @@ func verifyTree(root *Node, reopened *Volume, r io.ReaderAt) {
 		}
 		if a.digest != nil {
 			h := sha256.New()
-			check(b.Stream(r, h))
+			check(b.Stream(r, meter.Track(h)))
 			need(bytes.Equal(a.digest, h.Sum(nil)), "SHA-256 不符："+a.Name)
 		}
 		for _, k := range a.Kids {
@@ -146,18 +154,22 @@ func (v *Volume) Save(path string) (err error) {
 			os.Remove(path)
 		}
 	}()
+	info, e := tmp.Stat()
+	check(e)
+	dst := v.Progress.Start("正在保存镜像", int64(v.End)*B+info.Size()).Track(out)
 	if start > 0 {
-		_, e = io.CopyN(out, io.NewSectionReader(v.R, 0, int64(v.End)*B), int64(v.End)*B)
+		_, e = io.CopyN(dst, io.NewSectionReader(v.R, 0, int64(v.End)*B), int64(v.End)*B)
 		check(e)
 		_, e = out.Seek(int64(start)*B, 0)
 		check(e)
 	}
-	_, e = io.Copy(out, tmp)
+	_, e = io.Copy(dst, tmp)
 	check(e)
 	if start > 0 && v.Format == "ISO" {
 		_, e = out.WriteAt(read(tmp, 16, 3*B), 16*B)
 		check(e)
 	}
+	v.Progress.Stage("正在同步镜像文件")
 	check(out.Sync())
 	check(out.Close())
 	ok = true

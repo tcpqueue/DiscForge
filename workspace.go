@@ -235,12 +235,20 @@ func ejectDrive() {
 	}, func() { notify("光盘已弹出") })
 }
 func refreshMedia() {
-	drives()
-	if pick() != "" && !dirtyProject() {
-		readDrive()
-	} else {
-		notify("光驱列表已刷新")
-	}
+	var paths []string
+	task("正在查找光驱…", func() error { paths = mmc.Drives(); return nil }, func() {
+		initial := len(known) == 0
+		setDrives(paths)
+		previousFailed = ""
+		if initial && len(paths) > 0 && !dirtyProject() {
+			drive.SetAttribute("VALUE", 1)
+		}
+		if pick() != "" && !dirtyProject() {
+			readDrive()
+		} else {
+			notify("光驱列表已刷新")
+		}
+	})
 }
 func primaryAction() {
 	switch mode {
@@ -297,7 +305,7 @@ func buildUI() {
 	installGlyphs()
 	iup.SetHandle("df-pixel", iup.ImageRGBA(1, 1, []byte{0, 0, 0, 0}))
 	drive = combo()
-	drives()
+	setDrives(nil)
 	format = combo().SetAttribute("VISIBLEITEMS", 7)
 	showFormats(vol)
 	label = iup.Text().SetAttribute("VALUE", vol.Label)
@@ -312,7 +320,8 @@ func buildUI() {
 	files = fileView()
 	heading = textLabel(navTitle[0]).SetAttributes("FONTSIZE=16,FONTSTYLE=Bold")
 	footer = scaled(secondary(""), "EXPAND=HORIZONTAL,RASTERSIZE=1x24")
-	header := row(heading, spacer(10, 1), footer, iconButton("menu", "更多操作", projectMenu))
+	moreButton = iconButton("menu", "更多操作", projectMenu)
+	header := row(heading, spacer(10, 1), footer, moreButton)
 	crumb = scaled(textLabel("根目录"), "EXPAND=HORIZONTAL,RASTERSIZE=1x28")
 	upButton = iconButton("up", "返回上一级", up)
 	addButton = flat("添加文件", "add", "添加一个或多个文件", pickFiles)
@@ -336,8 +345,12 @@ func buildUI() {
 		return iup.DEFAULT
 	}))
 	bottomPanel = bottomUI()
-	content := scaled(iup.Vbox(header, toolsRow, files, capacityRow, hint, bottomLine, bottomPanel), "MARGIN=24x20,GAP=10")
-	body = scaled(iup.Hbox(sidebarUI(), tint(content, white)), "GAP=0,MARGIN=0x0")
+	activity = scaled(iup.Canvas(), "CANFOCUS=NO,BORDER=NO,EXPAND=HORIZONTAL,RASTERSIZE=x37,DRAWTEXTCLIP=YES,DRAWTEXTELLIPSIS=YES").SetAttribute("BGCOLOR", white)
+	activity.SetCallback("ACTION", iup.CanvasActionFunc(paintProgress))
+	visible(activity, false)
+	sidePanel = sidebarUI()
+	content := scaled(iup.Vbox(header, toolsRow, files, capacityRow, hint, activity, bottomLine, bottomPanel), "MARGIN=24x20,GAP=10")
+	body = scaled(iup.Hbox(sidePanel, tint(content, white)), "GAP=0,MARGIN=0x0")
 	win = iup.Dialog(body).SetAttributes(windowSize()).SetAttribute("SHRINK", "YES").SetAttribute("DF_AUTODPI", "YES").SetAttribute("TITLE", title).SetAttribute("ICON", "df-logo")
 	iup.SetHandle("main", win)
 	win.SetCallback("SHOW_CB", iup.ShowFunc(func(_ H, state int) int {
@@ -360,7 +373,7 @@ func buildUI() {
 	}))
 	wireList()
 	drive.SetCallback("VALUECHANGED_CB", iup.ValueChangedFunc(func(H) int {
-		if busy {
+		if busy || updatingDrives {
 			return iup.DEFAULT
 		}
 		if pick() == "" {
@@ -375,7 +388,7 @@ func buildUI() {
 	refresh()
 }
 func updatePrimary() {
-	if primary == 0 {
+	if primary == 0 || busy {
 		return
 	}
 	text := "开始刻录"

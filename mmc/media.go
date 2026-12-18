@@ -269,23 +269,22 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 	}
 	buf := make([]byte, 32*B)
 	last := time.Time{}
+	d.transfer("正在清空光盘", 0, s.Total, &last, progress)
 	for i := s.Total; i > 0; {
 		cnt := 32
 		if i < cnt {
 			cnt = i
 		}
 		i -= cnt
-		if time.Since(last) > time.Second {
-			progress(fmt.Sprintf("正在清空 %d%%", (s.Total-i)*100/s.Total))
-			last = time.Now()
-		}
 		if i == 0 {
 			copy(buf, erased)
 		}
 		if e = d.writeBlocks(i, buf[:cnt*B]); e != nil {
 			return e
 		}
+		d.transfer("正在清空光盘", s.Total-i, s.Total, &last, progress)
 	}
+	progress("正在同步并检查空白盘")
 	if e = d.flush(); e != nil {
 		return e
 	}

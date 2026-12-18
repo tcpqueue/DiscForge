@@ -92,6 +92,29 @@ func TestWindowDPI(t *testing.T) {
 	if len(selectedNodes()) != 32 {
 		t.Fatal("select all")
 	}
+	gate := make(chan struct{})
+	finished := false
+	task("读取测试", func() error { reportProgress("写入测试", 32, 64); <-gate; return nil }, func() { finished = true })
+	skipped := true
+	task("冲突操作", func() error { return nil }, func() { skipped = false })
+	iup.Flush()
+	send.Call(files.GetPtr("WID"), 0x020a, uintptr(0xff88)<<16, 0) // WM_MOUSEWHEEL, -120
+	iup.Flush()
+	if offset == 0 || files.GetInt("ACTIVE") == 0 || label.GetInt("ACTIVE") != 0 || drive.GetInt("ACTIVE") != 0 || format.GetInt("ACTIVE") != 0 {
+		close(gate)
+		t.Fatalf("busy UI did not scroll or edits remained enabled: offset %d", offset)
+	}
+	close(gate)
+	deadline := time.Now().Add(3 * time.Second)
+	for !finished && time.Now().Before(deadline) {
+		dispatchJobs()
+		iup.LoopStep()
+		time.Sleep(time.Millisecond)
+	}
+	if !finished || !skipped || busy || label.GetInt("ACTIVE") == 0 {
+		t.Fatal("did not restore controls")
+	}
+	t.Log("worker active, wheel scroll, edit lock, duplicate task guard and restore OK")
 	chooseRow(0, false, false)
 	dir := dest()
 	activateRow(0)

@@ -32,6 +32,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 		}
 	}()
 	check(c.Build(f, 0, 2295104))
+	c.Progress.Stage("正在整理只读 UDF 目录")
 	st, e := f.Stat()
 	check(e)
 	count := int(st.Size() / B)
@@ -124,7 +125,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 	qv, e := OpenUDF(f, end)
 	check(e)
 	need(qv.UDFRevision() == rev, "镜像版本校验失败")
-	verifyTree(c.Root, qv, io.ReaderAt(f))
+	verifyTree(c.Root, qv, io.ReaderAt(f), c.Progress)
 	check(f.Close())
 	ok = true
 	return

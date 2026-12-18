@@ -8,26 +8,35 @@ import (
 	"unsafe"
 )
 
+var kernel = syscall.NewLazyDLL("kernel32.dll")
+var getDriveType = kernel.NewProc("GetDriveTypeW")
+var logicalDrives = kernel.NewProc("GetLogicalDrives")
+
+func opticalPath(path string) bool {
+	if len(path) != 2 || path[0] < 'A' || path[0] > 'Z' || path[1] != ':' {
+		return false
+	}
+	w, _ := syscall.UTF16PtrFromString(path + "\\")
+	typ, _, _ := getDriveType.Call(uintptr(unsafe.Pointer(w)))
+	return typ == 5
+}
+
 func Drives() []string {
 	var a []string
-	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("GetDriveTypeW")
+	mask, _, _ := logicalDrives.Call()
 	for l := 'A'; l <= 'Z'; l++ {
+		if mask != 0 && mask&(1<<(l-'A')) == 0 {
+			continue
+		}
 		p := string(l) + ":"
-		w, _ := syscall.UTF16PtrFromString(p + "\\")
-		if t, _, _ := proc.Call(uintptr(unsafe.Pointer(w))); t == 5 {
+		if opticalPath(p) {
 			a = append(a, p)
 		}
 	}
 	return a
 }
 func Open(path string, write bool) (*Drive, error) {
-	valid := false
-	for _, p := range Drives() {
-		if path == p {
-			valid = true
-		}
-	}
-	if !valid {
+	if !opticalPath(path) {
 		return nil, fmt.Errorf("未找到光驱")
 	}
 	p, _ := syscall.UTF16PtrFromString("\\\\.\\" + path)
