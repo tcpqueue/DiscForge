@@ -57,11 +57,25 @@ func TestWindowDPI(t *testing.T) {
 		iup.Flush()
 		var rect [4]int32
 		u.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&rect[0])))
+		bounds := func(h H) [4]int32 {
+			var r [4]int32
+			if ok, _, _ := u.NewProc("GetWindowRect").Call(h.GetPtr("WID"), uintptr(unsafe.Pointer(&r[0]))); ok == 0 {
+				t.Fatal("missing form control")
+			}
+			return r
+		}
+		d, f, edit, caption, button := bounds(drive), bounds(format), bounds(label), bounds(formLabel), bounds(primary)
+		frame := bounds(iup.GetParent(iup.GetParent(label)))
+		dy := edit[1] + edit[3] - f[1] - f[3]
+		if d[1] != caption[1] || d[3] != caption[3] || d[0] != frame[0] || frame[1] != f[1] || frame[3] != f[3] || dy < -1 || dy > 1 || f[3] >= rect[3] || button[2] > rect[2] || f[2] >= button[0] || f[3]-f[1] != int32(px(fieldHeight)) {
+			t.Fatalf("DPI=%d cropped or misaligned form: %v %v %v %v %v %v", dpi, d, f, edit, frame, caption, button)
+		}
 		t.Logf("DPI=%d scale=%.2f size=%dx%d nav=%s row=%d font=%s", dpi, uiScale, rect[2]-rect[0], rect[3]-rect[1], nav[0].GetAttribute("RASTERSIZE"), itemH, files.GetAttribute("FONT"))
 		if uiScale != float64(dpi)/96 || rect[2]-rect[0] != w || rect[3]-rect[1] != h || nav[0].GetAttribute("RASTERSIZE") != pixels(160, 40) || rowAt(headH+itemH+itemH/2) != 1 || len(selectedNodes()) != 2 || val(label) != "缩放测试" {
 			t.Fatal("layout or state mismatch")
 		}
 	}
+	iup.SetFocus(files)
 	for i := 0; i < 4; i++ {
 		sortBy(i)()
 		sortBy(i)()

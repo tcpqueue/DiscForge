@@ -268,19 +268,28 @@ func primaryAction() {
 	}
 }
 func bottomUI() H {
-	formLabel = raster(textLabel("刻录目标"), 82, 30)
-	driveBox = row(raster(drive, 265, 34), iconButton("refresh", "刷新并读取光盘", refreshMedia), iconButton("eject", "弹出光盘", ejectDrive))
-	imageName = scaled(iup.Text(), "READONLY=YES,RASTERSIZE=265x34")
-	imageBox = row(imageName, flat("浏览…", "", "打开已有镜像文件", chooseImage))
-	line1 := row(formLabel, driveBox, imageBox, iup.Fill())
-	formatBox = row(raster(textLabel("光盘名称"), 82, 30), raster(label, 179, 34), raster(format, 143, 34))
-	copyTo = raster(combo("电脑文件夹", "新光盘（先转存）"), 265, 34)
+	// Keep both rows on the same grid, including their trailing actions.
+	const caption, source, name, kind, gap = 68, 330, 154, 248, 8
+	const actions = name + kind - source
+	formRow := func(children ...H) H {
+		return scaled(iup.Hbox(children...), "MARGIN=0x0,GAP=8,ALIGNMENT=ACENTER")
+	}
+	fieldTitle := func(s string) H { return raster(textLabel(s), caption, fieldHeight) }
+	formLabel = fieldTitle("刻录目标")
+	reload := raster(flat("", "refresh", "刷新并读取光盘", refreshMedia), fieldHeight, fieldHeight)
+	eject := raster(flat("", "eject", "弹出光盘", ejectDrive), fieldHeight, fieldHeight)
+	driveBox = formRow(formChoice(drive, source), scaled(iup.Hbox(reload, eject), "GAP=4,MARGIN=0x0"))
+	imageName = iup.Text().SetAttribute("READONLY", "YES")
+	imageBox = formRow(formText(imageName, source), raster(flat("浏览…", "", "打开已有镜像文件", chooseImage), actions, fieldHeight))
+	formatBox = formRow(fieldTitle("光盘名称"), formText(label, name), formChoice(format, kind))
+	copyTo = formChoice(combo("电脑文件夹", "新光盘（先转存）"), name+gap+kind)
 	copyTo.SetCallback("VALUECHANGED_CB", iup.ValueChangedFunc(func(H) int { updatePrimary(); return iup.DEFAULT }))
-	copyBox = row(raster(textLabel("复制到"), 82, 30), copyTo)
-	settings = flat("设置", "options", "刻录速度、封盘、校验与弹出", configure)
-	primary = scaled(flat("开始刻录", "", "", primaryAction), "RASTERSIZE=120x38,FONTSTYLE=Bold").SetAttribute("BGCOLOR", accent).SetAttribute("HLCOLOR", "36 111 220").SetAttribute("PSCOLOR", "25 93 195").SetAttribute("FGCOLOR", white)
-	line2 := row(formatBox, copyBox, iup.Fill(), settings, primary)
-	return scaled(iup.Vbox(line1, line2), "MARGIN=0x0,GAP=10")
+	copyBox = formRow(fieldTitle("复制到"), copyTo)
+	settings = raster(flat("设置", "options", "刻录速度、封盘、校验与弹出", configure), 110, fieldHeight)
+	primary = scaled(flat("开始刻录", "", "", primaryAction), "RASTERSIZE=110x34,FONTSTYLE=Bold").SetAttribute("BGCOLOR", accent).SetAttribute("HLCOLOR", "36 111 220").SetAttribute("PSCOLOR", "25 93 195").SetAttribute("FGCOLOR", white)
+	line1 := formRow(formLabel, driveBox, imageBox, iup.Fill(), settings)
+	line2 := formRow(formatBox, copyBox, iup.Fill(), primary)
+	return scaled(iup.Vbox(line1, line2), "MARGIN=0x0,GAP=12")
 }
 func buildUI() {
 	bindingLayout = true
@@ -289,7 +298,7 @@ func buildUI() {
 	iup.SetHandle("df-pixel", iup.ImageRGBA(1, 1, []byte{0, 0, 0, 0}))
 	drive = combo()
 	drives()
-	format = combo("ISO9660 + Joliet", "UDF 2.01 VAT")
+	format = combo("ISO9660 + Joliet + Rock Ridge", "UDF 2.01 VAT")
 	label = iup.Text().SetAttribute("VALUE", vol.Label)
 	onMetadataEdit := iup.ValueChangedFunc(func(H) int {
 		if !busy && primary != 0 {
@@ -328,8 +337,15 @@ func buildUI() {
 	bottomPanel = bottomUI()
 	content := scaled(iup.Vbox(header, toolsRow, files, capacityRow, hint, bottomLine, bottomPanel), "MARGIN=24x20,GAP=10")
 	body = scaled(iup.Hbox(sidebarUI(), tint(content, white)), "GAP=0,MARGIN=0x0")
-	win = iup.Dialog(body).SetAttributes(windowSize()).SetAttribute("DF_AUTODPI", "YES").SetAttribute("TITLE", title).SetAttribute("ICON", "df-logo")
+	win = iup.Dialog(body).SetAttributes(windowSize()).SetAttribute("SHRINK", "YES").SetAttribute("DF_AUTODPI", "YES").SetAttribute("TITLE", title).SetAttribute("ICON", "df-logo")
 	iup.SetHandle("main", win)
+	win.SetCallback("SHOW_CB", iup.ShowFunc(func(_ H, state int) int {
+		if state == iup.SHOW {
+			fitForm()
+			iup.Refresh(win)
+		}
+		return iup.DEFAULT
+	}))
 	win.SetCallback("K_ANY", iup.KAnyFunc(shortcut))
 	win.SetCallback("CLOSE_CB", iup.CloseFunc(func(H) int {
 		if busy {

@@ -14,6 +14,8 @@ import (
 var uiScale = 1.0
 var headH, itemH = 34, 38
 
+const fieldHeight = 34
+
 func px(n int) int           { return int(math.Round(float64(n) * uiScale)) }
 func pixels(w, h int) string { return fmt.Sprintf("%dx%d", px(w), px(h)) }
 func initDPI()               { uiScale = currentDPI() / 96; headH, itemH = px(34), px(38) }
@@ -133,6 +135,7 @@ func rescale(scale float64) {
 	if runtime.GOOS != "windows" && w > 0 && h > 0 {
 		win.SetAttribute("RASTERSIZE", fmt.Sprintf("%dx%d", int(math.Round(float64(w)*ratio)), int(math.Round(float64(h)*ratio))))
 	}
+	fitForm()
 	iup.Refresh(win)
 	fitTable()
 	redraw()

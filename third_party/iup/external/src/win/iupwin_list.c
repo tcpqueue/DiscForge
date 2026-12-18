@@ -1723,11 +1723,13 @@ static void winListDrawItem(Ihandle* ih, DRAWITEMSTRUCT *drawitem)
   iupdrvFontGetMultiLineStringSize(ih, text, &txt_w, &txt_h);
 
   x = ih->data->maximg_w + 3; /* align text + spacing between text and image */
+  if (ih->data->is_dropdown && iupAttribGet(ih, "DF_INSET"))
+    x = iupMAX(0, iupAttribGetInt(ih, "DF_INSET") - drawitem->rcItem.left);
   y = (height - txt_h)/2;  /* vertically centered */
   iupwinDrawText(hDC, text, x, y, txt_w, txt_h, hFont, fgcolor, 0);
 
-  /* Draw the bitmap associated with the item */
-  if (itemdata->hBitmap)
+  /* The item can be between removal and replacement during a refresh. */
+  if (itemdata && itemdata->hBitmap)
   {
     int bpp, img_w, img_h;
 
