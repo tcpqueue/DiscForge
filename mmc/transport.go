@@ -1,0 +1,100 @@
+package mmc
+
+import (
+	"errors"
+	"fmt"
+)
+
+// Windows buffers SCSI_PASS_THROUGH responses separately from the caller's
+// destination. Validate the returned bytes before publishing any of them.
+func passReply(op byte, dst, packet []byte, returned, transfer, offset int, out bool) error {
+	if returned < 0 || returned > len(packet) || transfer < 0 || transfer > len(dst) {
+		return fmt.Errorf("光驱返回的数据长度异常")
+	}
+	if out || len(dst) == 0 {
+		return checkTransfer(op, dst, transfer, out)
+	}
+	if offset != 128 || len(packet)-offset < len(dst) || returned-offset < transfer {
+		return fmt.Errorf("光驱返回的数据不完整")
+	}
+	data := packet[offset : offset+len(dst)]
+	if err := checkTransfer(op, data, transfer, false); err != nil {
+		return err
+	}
+	copy(dst, data[:transfer])
+	return nil
+}
+
+var errNoStreaming = errors.New("光驱不支持此调速命令")
+
+func commandFailure(op, status byte, sense []byte) error {
+	var key, asc, ascq byte
+	// Only current sense can identify a rejected SET STREAMING. A deferred
+	// error may belong to a preceding operation, so never retry it.
+	if len(sense) >= 14 && sense[0]&0x7f == 0x70 && sense[7] >= 6 {
+		key, asc, ascq = sense[2]&15, sense[12], sense[13]
+	} else if len(sense) >= 8 && sense[0]&0x7f == 0x72 {
+		key, asc, ascq = sense[1]&15, sense[2], sense[3]
+	} else {
+		return fmt.Errorf("光驱命令 %02X 失败，状态 %02x，感测信息 % x", op, status, sense)
+	}
+	msg := fmt.Sprintf("光驱命令 %02X 失败，状态 %02x，感测 %02x/%02x/%02x", op, status, key, asc, ascq)
+	if op == 0xb6 && status == 2 && key == 5 && ascq == 0 && (asc == 0x20 || asc == 0x24 || asc == 0x26) {
+		return fmt.Errorf("%s：%w", msg, errNoStreaming)
+	}
+	return errors.New(msg)
+}
+
+func (d *Drive) setSpeed(s Status, speed int) error {
+	if speed == 0 {
+		return nil
+	}
+	unit := 1385
+	if s.CD() {
+		unit = 176
+	} else if s.Profile >= 0x40 {
+		unit = 4495
+	}
+	const unlimited = 0x10000000
+	if speed < -2 || speed > (unlimited-1)/unit {
+		return fmt.Errorf("无效速度")
+	}
+	rate := speed * unit
+	if speed == -1 {
+		rate = unit
+	}
+	if speed == -2 {
+		rate = unlimited
+	}
+
+	// SET CD SPEED reserves FFFFh for maximum. A 16x BD request already
+	// needs 71920 kB/s. Use a 32-bit SET STREAMING performance descriptor.
+	if !s.CD() {
+		end := s.Next + s.Free
+		if s.Random() {
+			end = s.Total
+		}
+		if end < 1 || end > 70000000 {
+			return fmt.Errorf("无法确认调速范围")
+		}
+		data := make([]byte, 28)
+		be.PutUint32(data[8:], uint32(end-1))
+		be.PutUint32(data[12:], unlimited)
+		be.PutUint32(data[16:], 1000)
+		be.PutUint32(data[20:], uint32(rate))
+		be.PutUint32(data[24:], 1000)
+		c := make([]byte, 12)
+		c[0], c[10] = 0xb6, byte(len(data))
+		if err := d.cmd(c, data, true); !errors.Is(err, errNoStreaming) {
+			return err
+		}
+	}
+	if speed == -2 {
+		rate = 0xffff
+	} else if rate >= 0xffff {
+		return fmt.Errorf("光驱的传统调速命令无法指定 %d×，请选择较低速度或自动", speed)
+	}
+	c := []byte{0xbb, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0}
+	be.PutUint16(c[4:], uint16(rate))
+	return d.cmd(c, nil, false)
+}

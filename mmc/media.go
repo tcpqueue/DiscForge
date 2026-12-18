@@ -88,28 +88,7 @@ func (d *Drive) setup(s Status, final bool, speed int) error {
 			return fmt.Errorf("写入模式切换后起点变化，请重新读取")
 		}
 	}
-	if speed != 0 {
-		unit := 1385
-		if s.CD() {
-			unit = 176
-		} else if s.Profile >= 0x40 {
-			unit = 4495
-		}
-		rate := speed * unit
-		if speed == -1 {
-			rate = unit
-		}
-		if speed == -2 || rate > 65535 {
-			rate = 65535
-		}
-		if rate <= 0 {
-			return fmt.Errorf("无效速度")
-		}
-		c := []byte{0xbb, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0}
-		be.PutUint16(c[4:], uint16(rate))
-		return d.cmd(c, nil, false)
-	}
-	return nil
+	return d.setSpeed(s, speed)
 }
 func (d *Drive) finish(s Status, final bool) error {
 	if s.Random() {

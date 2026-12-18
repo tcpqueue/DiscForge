@@ -121,7 +121,7 @@ func InspectRandomUDF(r io.ReaderAt, capacity int) (p RandomUDF, err error) {
 // and historical views stay read-only even when they contain this layout.
 func (v *Volume) BindRandomUDF(p RandomUDF) (err error) {
 	defer caught(&err)
-	need(v.v != nil && v.v.plain && !v.Partial && !v.Mixed && v.Start == 0 && v.End == p.End && v.UDFRevision() == p.Revision && v.v.base == randomBase && v.v.limit == p.End-64-randomBase && v.v.metadata == (p.Revision >= 0x250), "UDF 项目与目标盘不一致")
+	need(!v.Recovered() && v.v != nil && v.v.plain && !v.Partial && !v.Mixed && v.Start == 0 && v.End == p.End && v.UDFRevision() == p.Revision && v.v.base == randomBase && v.v.limit == p.End-64-randomBase && v.v.metadata == (p.Revision >= 0x250), "UDF 项目与目标盘不一致")
 	actual, e := InspectRandomUDF(v.R, p.Capacity)
 	check(e)
 	need(actual == p, "可追加目录已改变")

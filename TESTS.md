@@ -1,4 +1,14 @@
-# 映刻 DiscForge 1.1.0 验证范围
+# 映刻 DiscForge 1.1.1 验证范围
+
+## 1.1.1 专项回归
+
+- **地址转换**。按 [Linux v6.12 的短分配描述符处理](https://github.com/torvalds/linux/blob/v6.12/fs/udf/inode.c#L2270-L2285) 继承文件项所属分区。让测试文件的虚拟块号与物理块号不同，旧版读到了描述符数据，新版读出预期的 7 字节。另测五块虚拟地址映射到三段物理区间，含最后一个不完整扇区。
+- **目录边界**。核对 [mkudffs 目录项构造](https://github.com/pali/udftools/blob/master/mkudffs/file.c#L436-L499)、[Linux 目录校验](https://github.com/torvalds/linux/blob/v6.12/fs/udf/directory.c#L19-L65) 和 [UDF 2.60 第 2.3.4.4 至 2.3.4.5 节](https://ecma-international.org/wp-content/uploads/ECMA_TR-112-2_1st_edition_december_2023.pdf#page=61)。独立会话、VAT、随机写入、元数据镜像四种布局各测末尾余 4、8、12 字节。需要填充时写完整的 32 字节 EntityID，复核标签位置、CRC、文件名和数量。另验证能读旧版的短填充。三套麒麟在隔离虚拟机中只读挂载上述 12 份镜像和一份短地址样本，核对目录与指定内容。
+- **恢复和拒绝写入**。对照 [Linux 的锚点及备用描述符处理](https://github.com/torvalds/linux/blob/v6.12/fs/udf/super.c#L1848-L1981)。13 个用例覆盖主锚点损坏、备用锚点冲突、卷描述符或元数据副本损坏、标签位置错误、校验范围过短和末尾 VAT 损坏。成功恢复时核对文件内容，并确认禁止追加。五个能从副本读取的损坏样本也必须被新镜像校验拒绝。主锚点失效的物理分区卷需要两个末端锚点一致。损坏样本仅由映刻解析。
+- **设备应答**。为 Windows 缓冲传输构造轨道表、功能描述符、格式容量表和写入参数页四类被截断的响应，拒绝在验证前复制数据。检查错误偏移、超长和短写。未对真实驱动程序注入故障。
+- **调速**。对照 [libburn 1.5.6](https://files.libburnia-project.org/releases/libburn-1.5.6.tar.gz) 的 `mmc_set_streaming` 和 `mmc_set_speed`。验证 BD 16× 请求为 71,920 kB/s，检查固定和描述符格式感测信息，换盘、硬件故障、延迟错误和不完整感测信息均禁止回退。只检查命令和参数，未测实体光驱速度。
+
+运行 `go test -count=1 -v ./disc ./mmc -run 'Test(Interop|PassThroughHeaders|SpeedFallback|Streaming)'` 可复现专项检查。可将 `DF_INTEROP` 设为已创建的空目录保留 13 份正常样本。
 
 ## 模拟光驱和系统读取
 

@@ -101,6 +101,8 @@ func (m *testMedium) command(c, b []byte, out bool) error {
 			return fmt.Errorf("incorrect mode")
 		}
 		m.closed = b[11]&0xc0 == 0
+	case 0xb6:
+		m.rate = int(be.Uint32(b[20:]))
 	case 0xbb:
 		m.rate = int(be.Uint16(c[4:]))
 	case 0x35:
@@ -375,8 +377,11 @@ func TestUDFExtended(t *testing.T) {
 							if speed == -1 {
 								rate = unit
 							}
-							if speed == -2 || rate > 65535 {
-								rate = 65535
+							if speed == -2 {
+								rate = 0x10000000
+								if s.CD() {
+									rate = 65535
+								}
 							}
 							if err != nil || !written || m.rate != rate || m.sealed != final || checked != (verify || s.Random()) {
 								t.Fatalf("profile %02x format %03x seal %t verify %t speed %d: written %t checked %t rate %d sealed %t: %v", profile, rev, final, verify, speed, written, checked, m.rate, m.sealed, err)

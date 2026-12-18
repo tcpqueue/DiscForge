@@ -43,7 +43,7 @@ func (d *Drive) ReadProject(s Status) (*disc.Volume, error) {
 	if e != nil {
 		return nil, e
 	}
-	if s.randomUDF != nil {
+	if s.randomUDF != nil && !v.Recovered() {
 		if e = v.BindRandomUDF(*s.randomUDF); e != nil {
 			// A damaged bitmap or mirror must not prevent file recovery.
 			v.Partial = true

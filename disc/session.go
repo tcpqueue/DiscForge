@@ -111,6 +111,9 @@ func (v *Volume) PrepareTrack(f *os.File, start, capacity, block int) (err error
 	return
 }
 func verifyTree(root *Node, reopened *Volume, r io.ReaderAt, report Progress) {
+	// Reading someone else's damaged media can use a backup. A newly
+	// prepared image must be independently readable from its primary copy.
+	need(!reopened.Recovered(), "新生成的 UDF 主目录校验失败，仅副本可读")
 	var total int64
 	root.Walk(func(n *Node) {
 		if n.digest != nil {
@@ -238,8 +241,8 @@ func (v *Volume) Recover(old []*Volume) int {
 }
 func (v *Volume) CheckAppend() (err error) {
 	defer caught(&err)
-	if v.Mixed || v.Partial {
-		return fmt.Errorf("合并或部分目录不能原盘追加")
+	if v.Recovered() || v.Mixed || v.Partial {
+		return fmt.Errorf("从副本恢复、合并或部分读取的目录不能原盘追加")
 	}
 	starts := []int{v.Start}
 	if v.historyTrack == 0 && v.Start != 0 {

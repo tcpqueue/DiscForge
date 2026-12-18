@@ -88,8 +88,11 @@ func (d *Drive) send(c, b []byte, out bool) error {
 	if errno != 0 {
 		return errno
 	}
-	if q.Status != 0 || q.Host != 0 || q.Driver != 0 {
-		return fmt.Errorf("光驱命令 %02X 失败，状态 %02x，感测 %02x/%02x/%02x", c[0], q.Status, sense[2], sense[12], sense[13])
+	if q.Host != 0 || (q.Driver != 0 && q.Driver != 8) || int(q.Written) > len(sense) {
+		return fmt.Errorf("光驱命令 %02X 传输失败，主机 %04x，驱动 %04x", c[0], q.Host, q.Driver)
+	}
+	if q.Status != 0 || q.Driver != 0 {
+		return commandFailure(c[0], q.Status, sense[:q.Written])
 	}
 	return checkTransfer(c[0], b, len(b)-int(q.Residual), out)
 }

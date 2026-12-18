@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=1.1.0
+version=1.1.1
 for arch in amd64 arm64;do
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT

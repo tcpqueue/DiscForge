@@ -563,6 +563,8 @@ func updateWorkspace(count, total, pending int) {
 		note = "双层 DVD+RW 请先使用光驱厂商工具完成格式化。"
 	case medium.Unformatted:
 		note = "盘片尚未格式化，可在光驱工具中初始化。"
+	case vol.Recovered():
+		note = "已从 UDF 副本读出目录，仅供恢复。请将需要的文件导出并核对内容。"
 	case vol.Partial:
 		note = "部分目录无法读取。请在光驱工具中合并挂载目录或浏览其他轨道。"
 	case dev != "" && medium.Open:
