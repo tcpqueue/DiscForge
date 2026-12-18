@@ -35,7 +35,11 @@ func manage() {
 	dlg = iup.Dialog(box)
 	dlg.SetAttribute("TITLE", "光驱工具")
 	defer dlg.Destroy()
-	iup.Popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
+	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
+	if (result == "浏览其他轨道" || result == "恢复长文件名" || result == "合并查看各格式（只读）") && p != dev {
+		message("请先读取当前选中的光驱。")
+		return
+	}
 	switch result {
 	case "", "取消":
 		return
@@ -114,7 +118,7 @@ func manage() {
 				warn = "这将覆盖整盘数据或初始化未格式化盘。操作不可恢复，耗时可能很长。"
 			}
 		}
-		if changed {
+		if dirtyProject() {
 			message("当前有未保存的修改，请先保存并新建项目。")
 			return
 		}
@@ -152,17 +156,20 @@ func history() {
 	goBtn := iup.Button("浏览").SetCallback("ACTION", iup.ActionFunc(func(H) int { ok = true; return iup.CLOSE }))
 	dlg := iup.Dialog(iup.Vbox(opts, goBtn).SetAttributes(layout("GAP=10,MARGIN=16x16"))).SetAttribute("TITLE", "只读历史目录")
 	defer dlg.Destroy()
-	iup.Popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
+	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	if !ok {
 		return
 	}
 	i := opts.GetInt("VALUE") - 1
-	if i < 0 {
+	if i < 0 || i >= len(medium.Starts) {
 		return
 	}
 	x := medium.Starts[i]
 	var q *disc.Volume
 	task("载入历史目录…", func() error {
+		if err := ensureSource(); err != nil {
+			return err
+		}
 		var e error
 		q, e = disc.OpenISO(vol.R, x)
 		if e != nil {
@@ -196,7 +203,7 @@ func askName() string {
 	ok := iup.Button("确定").SetCallback("ACTION", iup.ActionFunc(func(H) int { value = val(input); return iup.CLOSE }))
 	dlg := iup.Dialog(iup.Vbox(input, ok).SetAttributes(layout("GAP=8,MARGIN=12x12"))).SetAttribute("TITLE", "新建目录")
 	defer dlg.Destroy()
-	iup.Popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
+	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	return value
 }
 func saveImage(p string) {
@@ -225,7 +232,11 @@ func saveImage(p string) {
 		}, func() { savedImage(p) })
 		return
 	}
-	option := iup.Alarm(title, "只读镜像可用于 Windows 虚拟光驱。VAT 镜像用于测试多次追加，Windows 虚拟光驱可能无法挂载。", "只读镜像", "VAT 镜像", "取消")
+	prompt := "只读镜像适合分发。VAT 镜像可在映刻中继续追加。"
+	if runtime.GOOS == "windows" {
+		prompt += "\n\nWindows 虚拟光驱挂载未通过稳定性验收，测试中曾出现系统蓝屏。请在映刻中直接打开镜像。"
+	}
+	option := alarm(title, prompt, "只读镜像", "VAT 镜像", "取消")
 	if option != 1 && option != 2 {
 		return
 	}
@@ -340,7 +351,7 @@ func poll() {
 					notify("未就绪或无访问权限，放入光盘后将自动检测。可点击读取光盘。")
 					previousFailed = p
 				}
-				if !changed && dev == p {
+				if !dirtyProject() && dev == p {
 					replace(blank(), nil, "", "等待光盘", mmc.Status{})
 				}
 				return
@@ -348,7 +359,7 @@ func poll() {
 			if p == dev && key == s.Key {
 				return
 			}
-			if changed {
+			if dirtyProject() {
 				if previousFailed != fmt.Sprint(s.Key) {
 					notify("检测到光盘，已保留待写入的修改。")
 					previousFailed = fmt.Sprint(s.Key)

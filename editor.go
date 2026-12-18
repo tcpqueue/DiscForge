@@ -43,7 +43,7 @@ func remember(a snapshot) {
 	changed = true
 }
 func undoEdit() {
-	if len(historyEdits) == 0 {
+	if busy || len(historyEdits) == 0 {
 		return
 	}
 	a := historyEdits[len(historyEdits)-1]
@@ -224,7 +224,7 @@ func review(title, text string, ask bool) bool {
 	}
 	dlg := iup.Dialog(iup.Vbox(content, line).SetAttributes(layout("MARGIN=14x12,GAP=8"))).SetAttribute("TITLE", title).SetAttributes(layout("RASTERSIZE=700x390,PARENTDIALOG=main"))
 	defer dlg.Destroy()
-	iup.Popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
+	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	return ok
 }
 func checkChanges() bool {
@@ -253,7 +253,7 @@ func addPaths(d *disc.Node, paths []string) {
 func pickFiles() {
 	f := iup.FileDlg().SetAttributes("DIALOGTYPE=OPEN,MULTIPLEFILES=YES,PARENTDIALOG=main").SetAttribute("TITLE", "添加文件")
 	defer f.Destroy()
-	iup.Popup(f, iup.CENTERPARENT, iup.CENTERPARENT)
+	popup(f, iup.CENTERPARENT, iup.CENTERPARENT)
 	if f.GetInt("STATUS") < 0 {
 		return
 	}
@@ -311,6 +311,7 @@ func wireList() {
 	var drops []string
 	drop := iup.DropFilesFunc(func(h H, p string, left, x, y int) int {
 		if busy {
+			drops = nil
 			return iup.IGNORE
 		}
 		drops = append(drops, p)

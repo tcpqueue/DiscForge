@@ -6,21 +6,44 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
 )
 
-func Drives() []string { a, _ := filepath.Glob("/dev/sr[0-9]*"); return a }
+func opticalDevice(p string) (int, bool) {
+	n, e := strconv.Atoi(strings.TrimPrefix(p, "/dev/sr"))
+	return n, e == nil && n >= 0 && n <= 255 && p == "/dev/sr"+strconv.Itoa(n)
+}
+func checkedDrive(f *os.File, p string, write bool) (*Drive, error) {
+	n, ok := opticalDevice(p)
+	var st syscall.Stat_t
+	if !ok || syscall.Fstat(int(f.Fd()), &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFBLK || st.Rdev != uint64(11<<8|n) {
+		f.Close()
+		return nil, fmt.Errorf("设备不是系统光驱")
+	}
+	return &Drive{File: f, Path: p, write: write}, nil
+}
+func Drives() []string {
+	paths, _ := filepath.Glob("/dev/sr[0-9]*")
+	var a []string
+	for _, p := range paths {
+		if _, ok := opticalDevice(p); ok {
+			a = append(a, p)
+		}
+	}
+	return a
+}
 func Open(path string, write bool) (*Drive, error) {
 	p, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasPrefix(p, "/dev/sr") {
+	if _, ok := opticalDevice(p); !ok {
 		return nil, fmt.Errorf("不是光驱")
 	}
-	flags := syscall.O_NONBLOCK
+	flags := syscall.O_NONBLOCK | syscall.O_NOFOLLOW
 	if write {
 		flags |= syscall.O_RDWR | syscall.O_EXCL
 	}
@@ -31,7 +54,7 @@ func Open(path string, write bool) (*Drive, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &Drive{File: f, Path: p, write: write}, nil
+	return checkedDrive(f, p, write)
 }
 
 type sg struct {
@@ -65,10 +88,10 @@ func (d *Drive) send(c, b []byte, out bool) error {
 	if errno != 0 {
 		return errno
 	}
-	if q.Status != 0 || q.Host != 0 || q.Driver != 0 || q.Residual != 0 && (out || c[0] == 0x28) {
+	if q.Status != 0 || q.Host != 0 || q.Driver != 0 {
 		return fmt.Errorf("光驱命令 %02X 失败，状态 %02x，感测 %02x/%02x/%02x", c[0], q.Status, sense[2], sense[12], sense[13])
 	}
-	return nil
+	return checkTransfer(c[0], b, len(b)-int(q.Residual), out)
 }
 
 // Ask the system agent for a descriptor. Never change device modes or groups.
@@ -96,16 +119,16 @@ func authorizedDrive(p string, write bool) (*Drive, error) {
 		f.Close()
 		return nil, fmt.Errorf("授权设备不匹配")
 	}
-	return &Drive{File: f, Path: p, write: write}, nil
+	return checkedDrive(f, p, write)
 }
 
 func OpenQuiet(path string) (*Drive, error) {
-	if filepath.Dir(path) != "/dev" || !strings.HasPrefix(path, "/dev/sr") {
+	if _, ok := opticalDevice(path); !ok {
 		return nil, fmt.Errorf("无效光驱")
 	}
 	f, e := os.OpenFile(path, syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if e != nil {
 		return nil, e
 	}
-	return &Drive{File: f, Path: path}, nil
+	return checkedDrive(f, path, false)
 }

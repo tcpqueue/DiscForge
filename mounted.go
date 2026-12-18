@@ -11,10 +11,10 @@ import (
 // Use the system's mounted view if an external disc uses an unsupported
 // UDF layout. A mounted view can only be exported or transferred.
 func importMounted(p string) {
-	if changed && !confirm("将保留待写项目并合并系统目录，之后仅可导出或转存。是否继续？") {
+	if dirtyProject() && !confirm("将保留待写项目并合并系统目录，之后仅可导出或转存。是否继续？") {
 		return
 	}
-	if dev != p && changed {
+	if dev != p && dirtyProject() {
 		message("请先保存其他来源的修改。")
 		return
 	}
@@ -68,7 +68,10 @@ func importMounted(p string) {
 		}
 		return nil
 	}, func() {
-		dirty := changed
+		dirty := dirtyProject()
+		if dev == p {
+			q.Label = val(label)
+		}
 		replace(q, d, p, p+"   系统挂载目录 · 可导出或转存", m)
 		changed = dirty
 	})

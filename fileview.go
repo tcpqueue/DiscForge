@@ -380,7 +380,9 @@ func listKey(h H, c int) int {
 			selectAll()
 			return iup.IGNORE
 		case 'z', 'Z':
-			undoEdit()
+			if mode != copyMode {
+				undoEdit()
+			}
 			return iup.IGNORE
 
 		}

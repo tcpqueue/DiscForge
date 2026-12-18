@@ -20,11 +20,21 @@ func chooseImage() {
 }
 
 func loadImage(p string) (q *disc.Volume, f *os.File, e error) {
+	info, err := os.Stat(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("请选择普通镜像文件")
+	}
 	f, e = os.Open(p)
 	if e != nil {
 		return
 	}
 	st, e := f.Stat()
+	if e == nil && (!st.Mode().IsRegular() || !os.SameFile(st, info)) {
+		e = fmt.Errorf("镜像文件已变化")
+	}
 	if e == nil {
 		q, e = disc.Open(f, 0, int(st.Size()/disc.B))
 	}

@@ -83,7 +83,7 @@ func (d *Drive) setup(s Status, final bool, speed int) error {
 		if e != nil {
 			return e
 		}
-		if t[7]&1 == 0 || int(be.Uint32(t[12:])) != s.Next {
+		if t[7]&1 == 0 || t[6]&64 == 0 || t[5]&16 != 0 || int(be.Uint32(t[12:])) != s.Next || int(be.Uint32(t[16:])) < s.Free || t[2] != 0 && int(t[2]) != s.Track {
 			return fmt.Errorf("写入模式切换后起点变化，请重新读取")
 		}
 	}

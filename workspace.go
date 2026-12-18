@@ -70,7 +70,7 @@ func changeMode(i int) {
 		return
 	}
 	mode = i
-	if mode == copyMode && len(vol.Root.Kids) == 0 && !changed && pick() == "" && len(known) > 0 {
+	if mode == copyMode && len(vol.Root.Kids) == 0 && !dirtyProject() && pick() == "" && len(known) > 0 {
 		drive.SetAttribute("VALUE", 1)
 		watching = true
 		previousFailed = ""
@@ -114,13 +114,21 @@ func menu(items ...command) {
 			continue
 		}
 		f := item.fn
-		opt := iup.Item(item.name).SetCallback("ACTION", iup.ActionFunc(func(H) int { jobs <- f; return iup.DEFAULT }))
+		project := vol
+		opt := iup.Item(item.name).SetCallback("ACTION", iup.ActionFunc(func(H) int {
+			jobs <- func() {
+				if !busy && project == vol && f != nil {
+					f()
+				}
+			}
+			return iup.DEFAULT
+		}))
 		enable(opt, f != nil)
 		choices = append(choices, opt)
 	}
 	m := iup.Menu(choices...)
 	defer m.Destroy()
-	iup.Popup(m, iup.MOUSEPOS, iup.MOUSEPOS)
+	popup(m, iup.MOUSEPOS, iup.MOUSEPOS)
 }
 func addDir() { addPaths(dest(), []string{pathDialog("DIR", "添加文件夹")}) }
 func selectExport() {
@@ -201,7 +209,7 @@ func configure() {
 	}
 	dlg := iup.Dialog(iup.Vbox(row(iup.Label("刻录速度"), iup.Fill(), rate), b, c, a, spacer(0, 5), row(iup.Fill(), done("取消", false), done("确定", true))).SetAttributes(layout("MARGIN=22x20,GAP=15"))).SetAttributes("PARENTDIALOG=main,RESIZE=NO").SetAttribute("TITLE", "刻录设置")
 	defer dlg.Destroy()
-	iup.Popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
+	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	if ok {
 		if n := rate.GetInt("VALUE"); n > 0 && n <= len(rates) {
 			prefs.rate = n - 1
@@ -228,7 +236,7 @@ func ejectDrive() {
 }
 func refreshMedia() {
 	drives()
-	if pick() != "" && !changed {
+	if pick() != "" && !dirtyProject() {
 		readDrive()
 	} else {
 		notify("光驱列表已刷新")
@@ -282,7 +290,15 @@ func buildUI() {
 	drive = combo()
 	drives()
 	format = combo("ISO9660 + Joliet", "UDF 2.01 VAT")
-	label = iup.Text().SetAttribute("VALUE", today())
+	label = iup.Text().SetAttribute("VALUE", vol.Label)
+	onMetadataEdit := iup.ValueChangedFunc(func(H) int {
+		if !busy && primary != 0 {
+			updatePrimary()
+		}
+		return iup.DEFAULT
+	})
+	label.SetCallback("VALUECHANGED_CB", onMetadataEdit)
+	format.SetCallback("VALUECHANGED_CB", onMetadataEdit)
 	files = fileView()
 	heading = textLabel(navTitle[0]).SetAttributes("FONTSIZE=16,FONTSTYLE=Bold")
 	footer = scaled(secondary(""), "EXPAND=HORIZONTAL,RASTERSIZE=1x24")
@@ -332,10 +348,8 @@ func buildUI() {
 		}
 		if pick() == "" {
 			watching = false
-			if dev != "" && !changed {
-				replace(blank(), nil, "", "新建项目", mmc.Status{})
-			}
-		} else if !changed {
+			// Changing the output must not discard the loaded source.
+		} else if !dirtyProject() {
 			readDrive()
 		}
 		updatePrimary()
@@ -348,7 +362,7 @@ func updatePrimary() {
 		return
 	}
 	text := "开始刻录"
-	ready := len(vol.Root.Kids) > 0 || changed
+	ready := len(vol.Root.Kids) > 0 || changed || vol.End > 0 && dirtyProject()
 	switch mode {
 	case imagesMode:
 		text = "保存镜像"
@@ -431,7 +445,7 @@ func updateWorkspace(count, total, pending int) {
 	enable(format, vol.End == 0)
 	enable(label, has)
 	text := fmt.Sprintf("%d 个文件    %s", count, size(total))
-	if changed {
+	if dirtyProject() {
 		text += "    待写入 " + size(pending)
 	}
 	summary.SetAttribute("TITLE", text)

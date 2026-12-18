@@ -2,7 +2,7 @@ package disc
 
 import (
 	"bytes"
-	"crypto/md5"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +19,9 @@ func Open(r io.ReaderAt, start, end int) (*Volume, error) {
 	}
 	q, x := OpenISO(r, start)
 	if x == nil {
+		if q.End > end {
+			return nil, fmt.Errorf("ISO 镜像短于卷描述符声明的长度")
+		}
 		return q, nil
 	}
 	return nil, fmt.Errorf("UDF：%v；ISO：%v", e, x)
@@ -100,9 +103,9 @@ func verifyTree(root, other *Node, r io.ReaderAt) {
 	verify = func(a, b *Node) {
 		need(a.Dir == b.Dir && a.Size == b.Size && len(a.Kids) == len(b.Kids), "回读大小不符："+a.Name)
 		if a.digest != nil {
-			h := md5.New()
+			h := sha256.New()
 			check(b.Stream(r, h))
-			need(bytes.Equal(a.digest, h.Sum(nil)), "MD5 不符："+a.Name)
+			need(bytes.Equal(a.digest, h.Sum(nil)), "SHA-256 不符："+a.Name)
 		}
 		for _, k := range a.Kids {
 			z := b.Find(k.Name)

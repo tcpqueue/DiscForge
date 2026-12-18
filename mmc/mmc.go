@@ -35,6 +35,49 @@ func (d *Drive) cmd(c, b []byte, out bool) error {
 	}
 	return d.send(c, b, out)
 }
+
+// Allow variable-length status replies, but never use an absent field
+// as a zero. Sector reads and every outgoing transfer must be complete.
+func checkTransfer(op byte, b []byte, n int, out bool) error {
+	min := len(b)
+	if !out {
+		switch op {
+		case 0x51:
+			min = 12
+		case 0x52:
+			min = 32
+		case 0x43:
+			min = 4
+		case 0x23:
+			min = 4
+		case 0x5a:
+			min = 8
+		}
+	}
+	if n < min || n > len(b) {
+		return fmt.Errorf("光驱命令 %02X 数据长度异常，收到 %d 字节，至少需要 %d 字节", op, n, min)
+	}
+	if out {
+		return nil
+	}
+	switch op {
+	case 0x23:
+		if int(b[3])+4 > n {
+			return fmt.Errorf("格式容量表被截断")
+		}
+	case 0x43:
+		if int(be.Uint16(b))+2 > n {
+			return fmt.Errorf("轨道表被截断")
+		}
+	case 0x5a:
+		i := 8 + int(be.Uint16(b[6:]))
+		if i+2 > n || i+2+int(b[i+1]) > n {
+			return fmt.Errorf("写入参数页被截断")
+		}
+	}
+	return nil
+}
+
 func (d *Drive) get(op, mode byte, addr, n int) ([]byte, error) {
 	c := make([]byte, 10)
 	c[0] = op
@@ -46,7 +89,7 @@ func (d *Drive) get(op, mode byte, addr, n int) ([]byte, error) {
 	return b, e
 }
 func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
-	if off < 0 {
+	if off < 0 || off > (1<<32)*B-int64(len(p)) {
 		return 0, io.ErrUnexpectedEOF
 	}
 	n := 0
@@ -131,17 +174,30 @@ func (d *Drive) Probe() (s Status, err error) {
 			return s, e
 		}
 		end := int(be.Uint16(toc)) + 2
-		if end > len(toc) || end < 12 {
+		if end > len(toc) || end < 12 || (end-4)%8 != 0 {
 			return s, fmt.Errorf("TOC 长度异常")
 		}
 		hash.Write(toc[:end])
 		for i := 4; i+8 <= end; i += 8 {
 			l := int(be.Uint32(toc[i+4:]))
 			if toc[i+2] == 170 {
+				if i+8 != end {
+					return s, fmt.Errorf("轨道表结束位置异常")
+				}
 				s.End = l
 			} else {
+				if len(s.Starts) > 0 && l <= s.Start {
+					return s, fmt.Errorf("轨道起点顺序异常")
+				}
 				s.Starts = append(s.Starts, l)
 				s.Start = l
+			}
+		}
+		// Some read-only virtual DVDs return the last LBA in the TOC
+		// instead of the first sector after it. Never infer a write address.
+		if s.Profile == 0x10 && s.State == 2 && s.End > s.Start {
+			if blocks, err := d.Capacity(); err == nil && blocks == s.End+1 {
+				s.End = blocks
 			}
 		}
 		if s.sequential() && len(s.Starts) > 0 {
@@ -216,7 +272,7 @@ func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, v
 	if e = s.Writable(); e != nil {
 		return e
 	}
-	if s.Key != expect.Key || s.Next != expect.Next || s.Profile != expect.Profile {
+	if s.Key != expect.Key || s.Next != expect.Next || s.Profile != expect.Profile || s.Track != expect.Track || s.End != expect.End || s.Free != expect.Free {
 		return fmt.Errorf("盘片或写入位置已变化")
 	}
 	stat, e := f.Stat()
@@ -323,7 +379,7 @@ func (d *Drive) Maintenance(expect Status, erase bool) error {
 	if e != nil {
 		return e
 	}
-	if t[6]&0x40 != 0 || t[7]&2 == 0 || t[5]&16 != 0 || be.Uint32(t[28:]) <= be.Uint32(t[8:]) {
+	if int(t[2]) != s.Track || t[6]&0x40 != 0 || t[7]&2 == 0 || t[5]&16 != 0 || be.Uint32(t[28:]) <= be.Uint32(t[8:]) {
 		return fmt.Errorf("末轨无有效记录，停止操作")
 	}
 	return d.finish(s, false)
@@ -335,7 +391,7 @@ func (d *Drive) RecordedEnd(track, start int) (int, error) {
 	if e != nil {
 		return 0, e
 	}
-	if int(be.Uint32(t[8:])) != start || t[6]&64 != 0 {
+	if (int(t[2]) != 0 && int(t[2]) != track) || int(be.Uint32(t[8:])) != start || t[6]&64 != 0 {
 		return 0, fmt.Errorf("轨道起点或状态不匹配")
 	}
 	end := start + int(be.Uint32(t[24:]))

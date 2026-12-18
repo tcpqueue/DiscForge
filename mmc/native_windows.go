@@ -3,6 +3,7 @@ package mmc
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -78,11 +79,21 @@ func (d *Drive) send(c, b []byte, out bool) error {
 	if e := syscall.DeviceIoControl(syscall.Handle(d.File.Fd()), 0x4d004, &buf[0], uint32(len(buf)), &buf[0], uint32(len(buf)), &n, nil); e != nil {
 		return e
 	}
-	if p.Status != 0 || int(p.Transfer) != len(b) && (out || c[0] == 0x28) {
+	runtime.KeepAlive(d)
+	if p.Status != 0 {
 		return fmt.Errorf("光驱命令 %02X 失败，感测 %02x/%02x/%02x", c[0], buf[66], buf[76], buf[77])
 	}
-	if !out {
-		copy(b, buf[128:])
+	if n < uint32(unsafe.Sizeof(*p)) {
+		return fmt.Errorf("未收到完整的光驱响应头")
+	}
+	if err := checkTransfer(c[0], b, int(p.Transfer), out); err != nil {
+		return err
+	}
+	if !out && len(b) > 0 {
+		if uint64(n) < 128+uint64(p.Transfer) {
+			return fmt.Errorf("光驱返回的数据不完整")
+		}
+		copy(b, buf[128:128+int(p.Transfer)])
 	}
 	return nil
 }

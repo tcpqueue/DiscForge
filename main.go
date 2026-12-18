@@ -32,9 +32,28 @@ var (
 	last                                                                time.Time
 )
 
-func at() *disc.Node        { return stack[len(stack)-1] }
-func message(s string)      { iup.Message(title, s) }
-func confirm(s string) bool { return iup.Alarm(title, s, "继续", "取消", "") == 1 }
+func at() *disc.Node { return stack[len(stack)-1] }
+
+// Native dialogs run a nested event loop. Hold queued drive notifications
+// until the caller has handled the response for the original project.
+var modalDepth int
+
+func popup(d H, x, y int) {
+	modalDepth++
+	defer func() { modalDepth-- }()
+	iup.Popup(d, x, y)
+}
+func alarm(caption, msg, a, b, c string) int {
+	modalDepth++
+	defer func() { modalDepth-- }()
+	return iup.Alarm(caption, msg, a, b, c)
+}
+func message(s string) {
+	modalDepth++
+	defer func() { modalDepth-- }()
+	iup.Message(title, s)
+}
+func confirm(s string) bool { return alarm(title, s, "继续", "取消", "") == 1 }
 func notify(s string) {
 	if logFile != nil {
 		fmt.Fprintln(logFile, time.Now().Format(time.RFC3339), s)
@@ -105,7 +124,7 @@ func pathDialog(kind, name string) string {
 	f := iup.FileDlg().SetAttribute("DIALOGTYPE", kind).SetAttribute("TITLE", name)
 	defer f.Destroy()
 	f.SetAttribute("PARENTDIALOG", "main")
-	iup.Popup(f, iup.CENTERPARENT, iup.CENTERPARENT)
+	popup(f, iup.CENTERPARENT, iup.CENTERPARENT)
 	if f.GetInt("STATUS") < 0 {
 		return ""
 	}
@@ -127,9 +146,12 @@ var known []string
 
 func setDrives(a []string) {
 	old := pick()
-	keepImage := imagePath != "" && drive.GetAttribute("VALUESTRING") == imageChoice
+	keepImage := drive.GetAttribute("VALUESTRING") == imageChoice
 	known = a
 	sel := 1
+	if old != "" {
+		sel = len(a) + 1
+	}
 	drive.SetAttribute("REMOVEITEM", "ALL")
 	for i, p := range a {
 		drive.SetAttribute(strconv.Itoa(i+1), fmt.Sprintf("光驱 %d    %s", i+1, p))
@@ -170,10 +192,20 @@ func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 		format.SetAttribute("VALUE", "1")
 	}
 	changed = false
+	baselineLabel, baselineFormat = q.Label, q.Format
 	refresh()
 }
+
+var baselineLabel, baselineFormat = vol.Label, vol.Format
+
+func dirtyProject() bool {
+	if changed || val(label) != baselineLabel {
+		return true
+	}
+	return vol.End == 0 && (format.GetInt("VALUE") == 2) != (baselineFormat == "UDF")
+}
 func resetOK() bool {
-	return !changed || confirm("当前有未保存的修改。要放弃这些修改吗？")
+	return !dirtyProject() || confirm("当前有未保存的修改。要放弃这些修改吗？")
 }
 
 func size(n int) string {
@@ -213,17 +245,7 @@ func openImage(p string) {
 	var f *os.File
 	task("读取镜像目录…", func() error {
 		var e error
-		f, e = os.Open(p)
-		if e != nil {
-			return e
-		}
-		st, e := f.Stat()
-		if e == nil {
-			q, e = disc.Open(f, 0, int(st.Size()/disc.B))
-		}
-		if e != nil {
-			f.Close()
-		}
+		q, f, e = loadImage(p)
 		return e
 	}, func() {
 		replace(q, f, "", "镜像   "+p, mmc.Status{})
@@ -311,8 +333,8 @@ func save() {
 	if !checkChanges() {
 		return
 	}
-	if imagePath != "" && changed && vol.Format == "ISO" {
-		switch iup.Alarm(title, "追加到当前镜像前，将在同目录保留一份原镜像备份。", "追加到原镜像", "另存为", "取消") {
+	if imagePath != "" && dirtyProject() && vol.Format == "ISO" {
+		switch alarm(title, "追加到当前镜像前，将在同目录保留一份原镜像备份。", "追加到原镜像", "另存为", "取消") {
 		case 1:
 			updateImage()
 			return
@@ -454,7 +476,7 @@ func burn() {
 		message("请先转存为新项目，或选择原光驱。")
 		return
 	}
-	if len(vol.Root.Kids) == 0 && !changed {
+	if len(vol.Root.Kids) == 0 && (vol.End == 0 || !changed) {
 		message("请添加文件")
 		return
 	}
@@ -463,6 +485,9 @@ func burn() {
 	rate := []int{0, -1, -2, 2, 4, 8, 16}[prefs.rate]
 	check := prefs.verify
 	verifyText := "关闭"
+	if dev != "" && medium.Random() {
+		check = true
+	}
 	if check {
 		verifyText = "开启"
 	}
@@ -473,7 +498,7 @@ func burn() {
 	if vol.MasteredSession() {
 		msg += "\n将新建独立的 UDF 1.02 会话，原会话保持只读。"
 	}
-	if medium.Random() {
+	if dev != "" && medium.Random() {
 		if final {
 			message("可擦写盘请取消封盘。")
 			return
@@ -500,6 +525,9 @@ func burn() {
 			d.Close()
 			if e != nil {
 				return e
+			}
+			if s.Random() {
+				check = true
 			}
 			if s.State != 0 {
 				if e := ensureSource(); e != nil {
@@ -635,6 +663,9 @@ func main() {
 	defer timer.Destroy()
 	timer.SetAttribute("TIME", "120")
 	timer.SetCallback("ACTION_CB", iup.TimerActionFunc(func(H) int {
+		if modalDepth != 0 {
+			return iup.DEFAULT
+		}
 		monitorDPI()
 		select {
 		case fn := <-jobs:

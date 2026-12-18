@@ -13,6 +13,7 @@ type vat struct {
 	unsupported                   bool
 	protected                     bool
 	base, limit, prev, root, next int
+	recordedEnd, extentBudget     int
 	mapping                       []int
 	identity                      map[*Node]int
 	header                        []byte
@@ -225,7 +226,7 @@ func (v *vat) loc(id, part int) int {
 	} else {
 		need(part == 0, "未知分区")
 	}
-	need(id >= 0 && id < v.limit, "VAT 引用越界")
+	need(id >= 0 && id < v.limit && v.base+id < v.recordedEnd, "VAT 引用越界")
 	return v.base + id
 }
 func (v *vat) entry(r io.ReaderAt, id, part int) []byte {
@@ -275,8 +276,10 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node) []byte {
 				cnt = B
 			}
 			addr := v.loc(lba, part)
-			need(addr+blocks(cnt) <= v.base+v.limit, "文件区域越界")
+			need(addr+blocks(cnt) <= v.base+v.limit && addr+blocks(cnt) <= v.recordedEnd, "文件区域越界")
 			if n != nil {
+				v.extentBudget--
+				need(v.extentBudget >= 0, "UDF 文件区段过多")
 				n.Ext = append(n.Ext, Extent{addr, cnt})
 				n.Size += cnt
 			} else {
@@ -298,6 +301,7 @@ func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
 }
 func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err error) {
 	defer caught(&err)
+	need(start >= 0 && end > start+256 && end < 1<<31, "UDF 记录范围异常")
 	a := read(r, start+256, B)
 	need(good(a) && h(a, 0) == 2, "未找到 UDF 锚点")
 	var l, d []byte
@@ -315,7 +319,7 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err err
 		}
 	}
 	need(l != nil && d != nil && u(l, 212) == B && l[440] == 1 && h(l, 444) == h(d, 22), "不支持的 UDF 分区")
-	v := &vat{base: u(d, 188), limit: u(d, 192), identity: map[*Node]int{}, plain: u(l, 268) == 1}
+	v := &vat{recordedEnd: end, extentBudget: 1 << 20, base: u(d, 188), limit: u(d, 192), identity: map[*Node]int{}, plain: u(l, 268) == 1}
 	vol = New("UDF", decode(l[84:84+int(l[211])]))
 	vol.R = r
 	vol.Start = start
@@ -386,6 +390,7 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err err
 		seen[id] = true
 		b := v.payload(r, q, nil)
 		budget -= len(b)
+		need(budget >= 0, "UDF 目录过大")
 		for len(b) > 0 {
 			need(good(b) && h(b, 0) == 257, "UDF 目录项校验失败")
 			i := 38 + h(b, 36)
@@ -420,6 +425,7 @@ func efe(id, kind, parent, unique, size, links int, tm time.Time, data []byte, e
 	w(b, 36, 0xffffffff)
 	w(b, 40, 0xffffffff)
 	w(b, 44, 0x7ca5)
+	need(links <= 65535, "子目录过多")
 	s(b, 48, links)
 	le.PutUint64(b[56:], uint64(size))
 	le.PutUint64(b[64:], uint64(size))
@@ -446,11 +452,14 @@ func efe(id, kind, parent, unique, size, links int, tm time.Time, data []byte, e
 	return tag(b, 266, id)
 }
 func (a *writer) udf(vol *Volume, cap int) {
+	var anchor []byte
 	start := a.pos
 	v := vol.v
 	if v == nil {
 		need(start == 0 && cap > 320, "新 UDF 必须从空白盘开始")
-		a.put(initial(vol.Label, cap))
+		prefix := initial(vol.Label, cap)
+		anchor = prefix[256*B : 256*B+512]
+		a.put(prefix)
 		v = &vat{root: 1, base: 272, limit: cap - 272, mapping: []int{0, 1}, prev: 0xffffffff, next: 16, identity: map[*Node]int{}, header: make([]byte, 152)}
 		s(v.header, 0, 152)
 		for i := 144; i < 150; i += 2 {
@@ -458,6 +467,8 @@ func (a *writer) udf(vol *Volume, cap int) {
 		}
 	} else {
 		need(!v.plain && !v.protected && v.next >= 16 && v.next < 0xffff0000 && h(v.header, 146) <= 0x201, "仅支持可追加的 UDF 2.00/2.01 VAT 光盘")
+		anchor = read(vol.R, vol.Start+256, 512)
+		need(good(anchor) && h(anchor, 0) == 2 && u(anchor, 12) == vol.Start+256, "原卷锚点异常，不能追加")
 	}
 	a.files(vol)
 	files, dirs := 0, 0
@@ -506,6 +517,7 @@ func (a *writer) udf(vol *Volume, cap int) {
 				if rem < 16 {
 					extra = rem
 				}
+				need(len(name) <= 255, "UDF 文件名过长")
 				q := make([]byte, m+extra)
 				s(q, 16, 1)
 				q[18] = flag
@@ -556,11 +568,32 @@ func (a *writer) udf(vol *Volume, cap int) {
 		xs = []Extent{{a.put(b), size}}
 		b = nil
 	}
-	end := (a.pos + 16) &^ 15
+	// UDF 2.01 §6.10.1.3. N is the last recorded sector (inclusive).
+	// Reserve the entire closing area before writing either descriptor.
+	const closingBlocks = 257
+	end := (a.pos + closingBlocks + 15) &^ 15
 	if end < start+320 {
 		end = start + 320
 	}
-	need(end <= v.base+v.limit, "UDF 分区容量不足")
-	a.put(make([]byte, (end-a.pos-1)*B))
-	a.put(efe(a.pos-v.base, 248, 0, v.next+1, size, 0, time.Now(), b, xs, v.base))
+	need(end <= cap && end <= v.base+v.limit, "剩余空间不足以写入 UDF 会话和末端锚点")
+	n := end - 1
+	a.put(make([]byte, (n-256-a.pos)*B))
+	a.put(relocatedTag(anchor, n-256))
+	a.put(make([]byte, 254*B))
+
+	// Some virtual optical drives report a lead-out one sector early.
+	// Both ICBs refer to the same generation and the same previous VAT.
+	// Only the partition-relative tag location and its checksum differ.
+	entry := efe(n-v.base, 248, 0, v.next+1, size, 0, time.Now(), b, xs, v.base)
+	a.put(relocatedTag(entry, n-1-v.base))
+	a.put(entry)
+}
+
+// The descriptor CRC excludes its 16-byte tag. Preserve the serial number,
+// version and payload when writing a copy at a different logical address.
+func relocatedTag(src []byte, location int) []byte {
+	b := append([]byte(nil), src...)
+	w(b, 12, location)
+	b[4] = sum(b)
+	return b
 }

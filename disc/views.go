@@ -57,6 +57,9 @@ func ReadSessions(r io.ReaderAt, starts []int, end int, recorded func(int, int) 
 	if udfEnd > starts[lastU] && udfEnd <= end {
 		ud, ue = OpenUDFAt(r, starts[lastU], udfEnd)
 	}
+	if ue != nil {
+		ud = nil
+	}
 	if lastI < 0 {
 		if ud == nil && ue == nil {
 			return nil, fmt.Errorf("无法确认 UDF 目录")
@@ -77,9 +80,6 @@ func ReadSessions(r io.ReaderAt, starts []int, end int, recorded func(int, int) 
 	is, ie = OpenISO(r, starts[lastI])
 	if ie != nil {
 		is = nil
-	}
-	if ue != nil {
-		ud = nil
 	}
 	if is == nil && ud == nil {
 		return nil, fmt.Errorf("无法载入目录：ISO %v，UDF %v", ie, ue)

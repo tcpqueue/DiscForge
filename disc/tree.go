@@ -2,7 +2,7 @@
 package disc
 
 import (
-	"crypto/md5"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 const B = 2048
@@ -79,6 +80,7 @@ type Node struct {
 	parent       *Node
 	id           int
 	digest       []byte
+	sourceInfo   os.FileInfo
 }
 type Volume struct {
 	historyTrack, historyEnd int
@@ -113,12 +115,13 @@ func (n *Node) Remove(name string) bool {
 	return false
 }
 func valid(a string) bool {
-	if a == "" || strings.TrimRight(a, " .") != a || strings.ContainsAny(a, "/\\:*?\"<>|\x00") || strings.IndexFunc(a, func(r rune) bool { return r < 32 }) >= 0 {
+	if !utf8.ValidString(a) || a == "" || strings.TrimRight(a, " .") != a || strings.ContainsAny(a, "/\\:*?\"<>|\x00") || strings.IndexFunc(a, func(r rune) bool { return r < 32 }) >= 0 {
 		return false
 	}
-	q := strings.ToUpper(strings.Split(a, ".")[0])
+	base, _, _ := strings.Cut(a, ".")
+	q := strings.ToUpper(strings.TrimRight(base, " "))
 	switch q {
-	case "CON", "PRN", "AUX", "NUL":
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³":
 		return false
 	}
 	return !(len(q) == 4 && (q[:3] == "COM" || q[:3] == "LPT") && q[3] >= '0' && q[3] <= '9')
@@ -156,7 +159,7 @@ func (n *Node) Add(path string) (out *Node, err error) {
 	fi, e := os.Lstat(path)
 	check(e)
 	need(fi.IsDir() || fi.Mode().IsRegular(), "不支持链接或特殊文件："+path)
-	k := &Node{Name: SafeName(n, fi.Name()), Time: fi.ModTime(), Dir: fi.IsDir(), Source: path, Size: int(fi.Size())}
+	k := &Node{sourceInfo: fi, Name: SafeName(n, fi.Name()), Time: fi.ModTime(), Dir: fi.IsDir(), Source: path, Size: int(fi.Size())}
 	if k.Dir {
 		k.Size = 0
 		ls, e := os.ReadDir(path)
@@ -184,9 +187,31 @@ func (n *Node) link() {
 		}
 	})
 }
+
+// Check both the path and the open handle. A pending file may have been
+// replaced by a link or by a different file with the same size and time.
+func (n *Node) openSource() (*os.File, error) {
+	info, err := os.Lstat(n.Source)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || n.sourceInfo != nil && !os.SameFile(info, n.sourceInfo) {
+		return nil, fmt.Errorf("源文件已被替换，请重新添加：%s", n.Name)
+	}
+	f, err := os.Open(n.Source)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(info, st) || st.Size() != int64(n.Size) || !st.ModTime().Equal(n.Time) {
+		f.Close()
+		return nil, fmt.Errorf("源文件已变化，请重新添加：%s", n.Name)
+	}
+	return f, nil
+}
 func (n *Node) Stream(r io.ReaderAt, out io.Writer) error {
 	if n.Source != "" {
-		f, e := os.Open(n.Source)
+		f, e := n.openSource()
 		if e != nil {
 			return e
 		}
@@ -258,20 +283,9 @@ func (a *writer) files(v *Volume) {
 		if n.Dir || n.Source == "" && n.Inline == nil && !n.repack {
 			return
 		}
-		hash := md5.New()
+		hash := sha256.New()
 		dest := io.MultiWriter(a.out, hash)
-		if n.Source != "" {
-			f, e := os.Open(n.Source)
-			check(e)
-			defer f.Close()
-			info, e := f.Stat()
-			check(e)
-			need(info.Mode().IsRegular() && info.Size() == int64(n.Size) && info.ModTime().Equal(n.Time), "源文件已变化："+n.Name)
-			_, e = io.CopyN(dest, f, int64(n.Size))
-			check(e)
-		} else {
-			check(n.Stream(v.R, dest))
-		}
+		check(n.Stream(v.R, dest))
 		n.digest = hash.Sum(nil)
 		a.pad(n.Size)
 		n.Ext = nil
@@ -290,6 +304,14 @@ func (v *Volume) Build(out io.Writer, start, capacity int) (err error) {
 	defer caught(&err)
 	need(start >= v.End && (start%16 == 0 || v.Format == "ISO"), "写入位置不安全")
 	check(v.ValidateLabel())
+	need(capacity >= start && capacity <= 1<<31-1, "目标容量异常")
+	available := capacity - start
+	v.Root.Walk(func(n *Node) {
+		if !n.Dir && (n.Source != "" || n.Inline != nil || n.repack) {
+			need(n.Size >= 0 && int64(n.Size) <= int64(available)*B, "源文件超出剩余容量")
+			available -= blocks(n.Size)
+		}
+	})
 	v.Root.link()
 	a := &writer{out, start}
 	if v.Format == "ISO" {

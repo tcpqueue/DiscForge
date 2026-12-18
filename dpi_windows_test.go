@@ -91,11 +91,22 @@ func TestWindowDPI(t *testing.T) {
 			t.Fatal("lost project")
 		}
 	}
+	if !dirtyProject() {
+		t.Fatal("label edit not protected")
+	}
+	label.SetAttribute("VALUE", baselineLabel)
+	if dirtyProject() {
+		t.Fatal("restored label still dirty")
+	}
 	format.SetAttribute("VALUE", 2)
+	if !dirtyProject() {
+		t.Fatal("format edit not protected")
+	}
 	syncInput()
 	if vol.Format != "UDF" {
 		t.Fatal("format selection")
 	}
+	format.SetAttribute("VALUE", 1)
 	newProject()
 	if vol.Format != "ISO" || len(vol.Root.Kids) != 0 || !empty() || !inZone(viewW/2, viewH/2) {
 		t.Fatal("reset or drop target")
