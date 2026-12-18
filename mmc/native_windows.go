@@ -89,22 +89,17 @@ func (d *Drive) send(c, b []byte, out bool) error {
 		return e
 	}
 	runtime.KeepAlive(d)
-	if p.Status != 0 {
-		return fmt.Errorf("光驱命令 %02X 失败，感测 %02x/%02x/%02x", c[0], buf[66], buf[76], buf[77])
-	}
-	if n < uint32(unsafe.Sizeof(*p)) {
+	if n < uint32(unsafe.Sizeof(*p)) || n > uint32(len(buf)) {
 		return fmt.Errorf("未收到完整的光驱响应头")
 	}
-	if err := checkTransfer(c[0], b, int(p.Transfer), out); err != nil {
-		return err
-	}
-	if !out && len(b) > 0 {
-		if uint64(n) < 128+uint64(p.Transfer) {
-			return fmt.Errorf("光驱返回的数据不完整")
+	if p.Status != 0 {
+		var sense []byte
+		if p.SenseOffset == 64 && p.Sense <= 64 && int(n) >= 64+int(p.Sense) {
+			sense = buf[64 : 64+int(p.Sense)]
 		}
-		copy(b, buf[128:128+int(p.Transfer)])
+		return commandFailure(c[0], p.Status, sense)
 	}
-	return nil
+	return passReply(c[0], b, buf, int(n), int(p.Transfer), int(p.Offset), out)
 }
 
 func OpenQuiet(path string) (*Drive, error) { return Open(path, false) }

@@ -89,7 +89,10 @@ func tag102(b []byte, id, loc int) {
 	s(b, 2, 2)
 	b[4] = sum(b)
 }
-func fid102(k *Node, parent bool, loc int, ids map[*Node]int, ident map[*Node]int) []byte {
+
+// fileIdentifier creates the common FID body. The caller sets the tag
+// once the directory's actual block location and revision are known.
+func fileIdentifier(k *Node, parent bool, offset, id, part, unique int) []byte {
 	name := cs(k.Name)
 	flag := byte(0)
 	if k.Dir {
@@ -100,14 +103,24 @@ func fid102(k *Node, parent bool, loc int, ids map[*Node]int, ident map[*Node]in
 		name = nil
 	}
 	need(len(name) <= 255, "UDF 文件名过长")
-	b := make([]byte, (38+len(name)+3)&^3)
+	size := (38 + len(name) + 3) &^ 3
+	// UDF 2.60 §§2.3.4.4-5: if the next 16-byte tag would cross a block,
+	// grow this record with an entire EntityID, not 4-12 zero bytes.
+	extra := 0
+	if B-(offset+size)%B < 16 {
+		extra = 32
+	}
+	b := make([]byte, size+extra)
+	if extra != 0 {
+		s(b, 36, extra)
+		reg(b[38:70], "*DiscForge")
+	}
 	s(b, 16, 1)
 	b[18] = flag
 	b[19] = byte(len(name))
-	ad(b[20:], B, ids[k], 0)
-	w(b, 32, ident[k])
-	copy(b[38:], name)
-	tag102(b, 257, loc)
+	ad(b[20:], B, id, part)
+	w(b, 32, unique)
+	copy(b[38+extra:], name)
 	return b
 }
 func fe102(n *Node, loc, uid int, ext []Extent, size int) []byte {
@@ -186,9 +199,15 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 	pos := 288 + fe
 	data := map[*Node][]byte{}
 	for _, n := range dirs {
-		buf := fid102(n.parent, true, pos-288, ids, ident)
+		var buf []byte
+		add := func(k *Node, parent bool) {
+			b := fileIdentifier(k, parent, len(buf), ids[k], 0, ident[k])
+			tag102(b, 257, pos-288+len(buf)/B)
+			buf = append(buf, b...)
+		}
+		add(n.parent, true)
 		for _, k := range n.Kids {
-			buf = append(buf, fid102(k, false, pos-288+len(buf)/B, ids, ident)...)
+			add(k, false)
 		}
 		data[n] = buf
 		pos += blocks(len(buf))

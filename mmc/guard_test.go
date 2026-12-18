@@ -13,6 +13,10 @@ func TestTransferBounds(t *testing.T) {
 	}{{0x51, 34, 12}, {0x52, 36, 32}, {0x46, 8, 8}, {0x28, B, B}, {0x43, 804, 20}, {0x23, 252, 12}, {0x5a, 128, 24}} {
 		b := make([]byte, q.requested)
 		switch q.op {
+		case 0x51, 0x52:
+			be.PutUint16(b, uint16(q.minimum-2))
+		case 0x46:
+			be.PutUint32(b, 4)
 		case 0x43:
 			be.PutUint16(b, 18)
 		case 0x23:

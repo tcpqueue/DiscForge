@@ -8,13 +8,18 @@ import (
 
 // UDF 2.50/2.60 §2.2.10 & §2.2.13. The Metadata File is allocated
 // in the physical partition. Its blocks have a separate address space.
-func (v *vat) readMetadata(r io.ReaderAt, l, d []byte) {
+func (v *vat) readMetadata(r io.ReaderAt, l, d []byte, mirror bool) {
 	need((v.revision == 0x250 || v.revision == 0x260) && u(l, 264) == 70 && l[446] == 2 && l[447] == 64 && h(l, 484) == h(d, 22) && h(l, 256) == 1, "不支持的元数据分区映射")
 	v.metadata, v.protected, v.plain, v.unsupported = true, true, true, true
 	unit, align := u(l, 498), h(l, 502)
 	need(unit > 0 && unit%32 == 0 && align > 0 && unit%align == 0 && u(l, 486) != u(l, 490), "元数据分区参数无效")
-	b := v.entry(r, u(l, 486), 0)
-	need(b[27] == 250 && h(b, 34)&7 == 0, "元数据文件类型或分配方式不受支持")
+	need(u(l, 486) < v.limit && v.base+u(l, 486) < v.recordedEnd, "元数据文件位置超出记录区")
+	file, kind := u(l, 486), byte(250)
+	if mirror {
+		file, kind = u(l, 490), 251
+	}
+	b := v.entry(r, file, 0)
+	need(b[27] == kind && h(b, 34)&7 == 0, "元数据文件类型或分配方式不受支持")
 	head := 176
 	if h(b, 0) == 266 {
 		head = 216

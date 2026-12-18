@@ -49,15 +49,7 @@ func (v *Volume) randomDirectory(offset int, p *RandomUDF, hdr []byte) ([]byte, 
 			var data []byte
 			add := func(k *Node, parent bool) {
 				pos := loc + len(data)/B
-				b := fid102(k, parent, pos, ids, unique)
-				s(b, 28, part)
-				// A descriptor tag must fit in one logical block.
-				if gap := B - (len(data)+len(b))%B; gap < 16 {
-					b = append(b, make([]byte, gap)...)
-					copy(b[38+gap:], b[38:])
-					clearBytes(b[38 : 38+gap])
-					s(b, 36, gap)
-				}
+				b := fileIdentifier(k, parent, len(data), ids[k], part, unique[k])
 				randomTag(b, 257, pos, rev)
 				data = append(data, b...)
 			}

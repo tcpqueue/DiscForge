@@ -10,7 +10,7 @@ import (
 type vat struct {
 	revision                      int
 	master                        *mastered102
-	unsupported                   bool
+	unsupported, recovered        bool
 	protected                     bool
 	base, limit, prev, root, next int
 	recordedEnd, extentBudget     int
@@ -54,7 +54,7 @@ func tag(b []byte, id, loc int) []byte {
 	return b
 }
 func good(b []byte) bool {
-	return len(b) >= 16 && 16+h(b, 10) <= len(b) && sum(b) == b[4] && int(crc(b[16:16+h(b, 10)])) == h(b, 8)
+	return len(b) >= 16 && (h(b, 2) == 2 || h(b, 2) == 3) && 16+h(b, 10) <= len(b) && sum(b) == b[4] && int(crc(b[16:16+h(b, 10)])) == h(b, 8)
 }
 func cs(a string) []byte {
 	ascii := true
@@ -241,13 +241,15 @@ func (v *vat) entry(r io.ReaderAt, id, part int) []byte {
 	need(good(b) && (h(b, 0) == 261 || h(b, 0) == 266) && u(b, 12) == id, "UDF 文件项校验失败")
 	return b
 }
-func (v *vat) payload(r io.ReaderAt, b []byte, n *Node) []byte {
+func (v *vat) payload(r io.ReaderAt, b []byte, n *Node, owner int) []byte {
 	head := 176
 	if h(b, 0) == 266 {
 		head = 216
 	}
 	p := head + u(b, head-8)
-	q := b[p : p+u(b, head-4)]
+	stop := p + u(b, head-4)
+	need(stop <= 16+h(b, 10) && stop <= len(b), "UDF 分配描述符超出校验范围")
+	q := b[p:stop]
 	size := int(le.Uint64(b[56:]))
 	need(size >= 0 && size <= 1<<43, "文件长度异常")
 	typ := h(b, 34) & 7
@@ -263,14 +265,15 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node) []byte {
 	var out []byte
 	left := size
 	for len(q) > 0 && left > 0 {
+		need(len(q) >= 8, "分配描述符不完整")
 		length := u(q, 0)
 		lba := u(q, 4)
 		need(length > 0 && length < 1<<30, "不支持稀疏或链式区段")
-		part := 0
-		if typ == 0 && v.metadata && b[27] == 4 {
-			part = 1
-		}
+		// A short AD has no explicit partition number. It inherits the
+		// address space of its ICB, including VAT and metadata partitions.
+		part := owner
 		if typ == 1 {
+			need(len(q) >= 16, "长分配描述符不完整")
 			part = h(q, 8)
 			q = q[16:]
 		} else {
@@ -282,10 +285,15 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node) []byte {
 		left -= length
 		for length > 0 {
 			cnt := length
-			if part == 1 && cnt > B {
-				cnt = B
-			}
 			addr := v.loc(lba, part)
+			if part == 1 && cnt > B {
+				// Collapse physically consecutive blocks without assuming all
+				// virtual extents are contiguous or crossing a sparse mapping.
+				cnt = B
+				for cnt < length && v.loc(lba+cnt/B, part) == addr+cnt/B {
+					cnt += minsize(B, length-cnt)
+				}
+			}
 			need(addr+blocks(cnt) <= v.base+v.limit && addr+blocks(cnt) <= v.recordedEnd, "文件区域越界")
 			if n != nil {
 				v.extentBudget--
@@ -297,7 +305,7 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node) []byte {
 				out = append(out, read(r, addr, cnt)...)
 			}
 			length -= cnt
-			lba++
+			lba += blocks(cnt)
 		}
 	}
 	need(left == 0, "分配表不完整")
@@ -309,26 +317,8 @@ func OpenUDF(r io.ReaderAt, end int) (vol *Volume, err error) {
 func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
 	return openUDFAt(r, start, end, false)
 }
-func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err error) {
+func readUDFTree(r io.ReaderAt, start, end int, latest bool, l, d []byte, mirror bool) (vol *Volume, err error) {
 	defer caught(&err)
-	need(start >= 0 && end > start+256 && end < 1<<31, "UDF 记录范围异常")
-	a := read(r, start+256, B)
-	need(good(a) && h(a, 0) == 2, "未找到 UDF 锚点")
-	var l, d []byte
-	for i := 0; i < blocks(u(a, 16)) && i < 256; i++ {
-		b := read(r, u(a, 20)+i, B)
-		need(good(b), "UDF 卷描述符校验失败")
-		switch h(b, 0) {
-		case 6:
-			l = b
-		case 5:
-			d = b
-		}
-		if h(b, 0) == 8 {
-			break
-		}
-	}
-	need(l != nil && d != nil && u(l, 212) == B && l[440] == 1 && h(l, 444) == h(d, 22), "不支持的 UDF 分区")
 	v := &vat{recordedEnd: end, extentBudget: 1 << 20, base: u(d, 188), limit: u(d, 192), identity: map[*Node]int{}, plain: u(l, 268) == 1}
 	vol = New("UDF", decode(l[84:84+int(l[211])]))
 	vol.R = r
@@ -343,7 +333,7 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err err
 		v.protected = true
 	}
 	if !v.plain && u(l, 268) == 2 && string(l[451:474]) == "*UDF Metadata Partition" {
-		v.readMetadata(r, l, d)
+		v.readMetadata(r, l, d, mirror)
 	} else if !v.plain {
 		if !knownRevision(v.revision) || v.revision < 0x150 || h(l, 474) != v.revision {
 			v.protected = true
@@ -357,7 +347,7 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err err
 		if h(b, 0) == 266 {
 			v.next = u(b, 200)
 		}
-		data := v.payload(r, b, nil)
+		data := v.payload(r, b, nil, 0)
 		sz := 0
 		if v.revision == 0x150 {
 			if u(b, 164) != 0 {
@@ -380,7 +370,7 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err err
 		}
 	}
 	f := read(r, v.loc(u(l, 252), h(l, 256)), B)
-	need(good(f) && h(f, 0) == 256, "文件集校验失败")
+	need(good(f) && h(f, 0) == 256 && u(f, 12) == u(l, 252) && h(f, 10) >= 496, "文件集校验失败")
 	if f[442]&3 != 0 || h(f, 440) != v.revision {
 		v.protected = true
 	}
@@ -408,18 +398,20 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err err
 		n.Dir = q[27] == 4
 		n.Time = udfModified(q)
 		if !n.Dir {
-			v.payload(r, q, n)
+			v.payload(r, q, n, part)
 			return
 		}
 		need(!seen[id], "UDF 目录循环")
 		seen[id] = true
-		b := v.payload(r, q, nil)
+		b := v.payload(r, q, nil, part)
 		budget -= len(b)
 		need(budget >= 0, "UDF 目录过大")
 		for len(b) > 0 {
-			need(good(b) && h(b, 0) == 257, "UDF 目录项校验失败")
+			need(len(b) >= 38 && h(b, 0) == 257, "UDF 目录项无效")
 			i := 38 + h(b, 36)
 			e := i + int(b[19])
+			size := (e + 3) &^ 3
+			need(h(b, 36)%4 == 0 && size <= len(b) && size == 16+h(b, 10) && good(b[:size]), "UDF 目录项长度或校验错误")
 			if b[18]&^byte(10) != 0 || h(b, 28) != 0 {
 				v.unsupported = true
 			}
@@ -428,7 +420,7 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err err
 				n.Kids = append(n.Kids, k)
 				walk(k, u(b, 24), h(b, 28), depth+1)
 			}
-			b = b[(e+3)&^3:]
+			b = b[size:]
 		}
 	}
 	walk(vol.Root, v.root, h(f, 408), 0)
@@ -523,32 +515,10 @@ func (a *writer) udf(vol *Volume, cap int) {
 			var buf []byte
 			var offsets []int
 			fid := func(k *Node, parent bool) {
-				name := cs(k.Name)
-				flag := byte(0)
-				if k.Dir {
-					flag = 2
+				if k.Dir && !parent {
 					links++
 				}
-				if parent {
-					flag = 10
-					name = nil
-					links--
-				}
-				m := (38 + len(name) + 3) &^ 3
-				extra := 0
-				rem := B - (len(buf)+m)%B
-				if rem < 16 {
-					extra = rem
-				}
-				need(len(name) <= 255, "UDF 文件名过长")
-				q := make([]byte, m+extra)
-				s(q, 16, 1)
-				q[18] = flag
-				q[19] = byte(len(name))
-				ad(q[20:], B, k.id, 1)
-				w(q, 32, v.identity[k])
-				s(q, 36, extra)
-				copy(q[38+extra:], name)
+				q := fileIdentifier(k, parent, len(buf), k.id, 1, v.identity[k])
 				offsets = append(offsets, len(buf))
 				buf = append(buf, q...)
 			}

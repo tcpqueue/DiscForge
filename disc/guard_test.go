@@ -76,7 +76,7 @@ func TestVATRecordedBounds(t *testing.T) {
 	v := vat{base: 272, limit: 10000, recordedEnd: 544, extentBudget: 16}
 	b := efe(1, 5, 0, 18, 2*B, 1, time.Time{}, nil, []Extent{{543, 2 * B}}, 272)
 	var err error
-	func() { defer caught(&err); v.payload(nil, b, &Node{}) }()
+	func() { defer caught(&err); v.payload(nil, b, &Node{}, 0) }()
 	if err == nil {
 		t.Fatal("read past recorded sectors")
 	}

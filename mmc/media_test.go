@@ -37,6 +37,8 @@ func TestProfiles(t *testing.T) {
 									t.Fatal("wrong mode")
 								}
 								mode = b[11]
+							case 0xb6:
+								rate = int(be.Uint32(b[20:]))
 							case 0xbb:
 								rate = int(be.Uint16(c[4:]))
 							case 0x2a:
@@ -83,8 +85,11 @@ func TestProfiles(t *testing.T) {
 						if speed == -1 {
 							expected = unit
 						}
-						if speed == -2 || expected > 65535 {
-							expected = 65535
+						if speed == -2 {
+							expected = 0x10000000
+							if s.CD() {
+								expected = 65535
+							}
 						}
 						if rate != expected || verify && reads != 320*B || !verify && reads != 0 {
 							t.Fatal("speed or read-back mismatch", rate, reads)

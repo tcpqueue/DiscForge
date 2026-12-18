@@ -58,8 +58,9 @@ func blocks(n int) int { return (n + B - 1) / B }
 func read(r io.ReaderAt, lba, n int) []byte {
 	need(n >= 0 && n <= 32<<20 && lba >= 0 && lba < 1<<31, "目录或扇区越界")
 	b := make([]byte, n)
-	_, e := r.ReadAt(b, int64(lba)*B)
+	got, e := r.ReadAt(b, int64(lba)*B)
 	check(e)
+	need(got == n, "返回的扇区数据不完整")
 	return b
 }
 

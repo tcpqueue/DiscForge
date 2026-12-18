@@ -67,7 +67,14 @@ func checkTransfer(op byte, b []byte, n int, out bool) error {
 		return nil
 	}
 	switch op {
+	case 0x51, 0x52:
+		if int(be.Uint16(b))+2 < min {
+			return fmt.Errorf("光驱声明的状态数据过短")
+		}
 	case 0x46:
+		if be.Uint32(b) < 4 {
+			return fmt.Errorf("光驱声明的功能数据过短")
+		}
 		if len(b) > 8 && be.Uint32(b) > 4 && n < 12 {
 			return fmt.Errorf("光驱功能描述符被截断")
 		}

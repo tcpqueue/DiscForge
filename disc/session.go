@@ -238,8 +238,8 @@ func (v *Volume) Recover(old []*Volume) int {
 }
 func (v *Volume) CheckAppend() (err error) {
 	defer caught(&err)
-	if v.Mixed || v.Partial {
-		return fmt.Errorf("合并或部分目录不能原盘追加")
+	if v.Recovered() || v.Mixed || v.Partial {
+		return fmt.Errorf("从副本恢复、合并或部分读取的目录不能原盘追加")
 	}
 	starts := []int{v.Start}
 	if v.historyTrack == 0 && v.Start != 0 {
