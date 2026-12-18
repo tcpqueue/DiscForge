@@ -361,7 +361,7 @@ func poll() {
 			}
 			scannedDrives = true
 			if strings.Join(a, "|") != strings.Join(known, "|") {
-				initial := len(known) == 0 && !dirtyProject()
+				initial := len(known) == 0 && (!dirtyProject() || len(a) == 1 && canAttachDisc())
 				setDrives(a)
 				if initial && len(a) > 0 {
 					drive.SetAttribute("VALUE", 1)
@@ -387,7 +387,7 @@ func poll() {
 			if p == dev && key == s.Key {
 				return
 			}
-			if dirtyProject() {
+			if dirtyProject() && !canAttachDisc() {
 				if previousFailed != fmt.Sprint(s.Key) {
 					notify("检测到光盘，已保留待写入的修改。")
 					previousFailed = fmt.Sprint(s.Key)

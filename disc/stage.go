@@ -97,3 +97,35 @@ func (n *Node) Changes() []string {
 	})
 	return changes
 }
+
+// WithPending attaches a new project's staged tree to a recorded directory.
+// Unlike an explicit drop onto a loaded disc, insertion never means replace.
+// Keep the disc's VAT identities and the staged file identities without
+// rescanning the user's directories or mutating either input.
+func (v *Volume) WithPending(project *Volume) (merged *Volume, renamed int, err error) {
+	defer caught(&err)
+	need(project.End == 0 && project.R == nil && !project.Mixed && !project.Partial, "不能将其他盘片的目录作为待刻录文件")
+	project.Root.Walk(func(n *Node) {
+		if n != project.Root {
+			need(!n.Mounted && !n.Other && n.Original == nil &&
+				(n.Source != "" || n.Dir && n.NewDir), "项目包含非本地文件，无法合并")
+		}
+	})
+	out := v.Clone()
+	var merge func(*Node, *Node)
+	merge = func(dst, src *Node) {
+		for _, n := range src.Kids {
+			if prev := dst.Find(n.Name); prev != nil {
+				if prev.Dir && n.Dir {
+					merge(prev, n)
+					continue
+				}
+				n.Name = SafeName(dst, n.Name)
+				renamed++
+			}
+			dst.Kids = append(dst.Kids, n)
+		}
+	}
+	merge(out.Root, project.Clone().Root)
+	return out, renamed, nil
+}

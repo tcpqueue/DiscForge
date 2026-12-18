@@ -265,13 +265,21 @@ func ensureSource() error {
 	}
 	return nil
 }
+
+// Only an unbound, local data project can follow the first disc inserted.
+// Edits to a recorded disc must stay with its reader, even after ejection.
+func canAttachDisc() bool {
+	return mode == dataMode && imagePath == "" && vol.End == 0 && vol.R == nil &&
+		!vol.Mixed && !vol.Partial && medium.State == 0 && len(vol.Root.Kids) > 0
+}
+
 func readDrive() {
 	p := pick()
 	if p == "" {
 		message("没有检测到光驱。请连接设备后刷新。")
 		return
 	}
-	if !resetOK() {
+	if !canAttachDisc() && !resetOK() {
 		return
 	}
 	watching = true
@@ -281,7 +289,9 @@ func readDrive() {
 // A successful automatic probe transfers the handle to this task.
 // Manual reads and pre-write checks always obtain a fresh status.
 func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
-	var q *disc.Volume
+	attach := canAttachDisc()
+	var q, original *disc.Volume
+	var renamed int
 	task("正在读取介质和轨道…", func() error {
 		var e error
 		if d == nil {
@@ -304,18 +314,53 @@ func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
 				d.Close()
 				return fmt.Errorf("%s\n%v\n请使用光驱工具检查诊断结果、读取挂载目录或修复未关闭会话。", m.Report(), e)
 			}
+			if attach {
+				original = q
+				q, renamed, e = original.WithPending(vol)
+				if e != nil {
+					d.Close()
+					return e
+				}
+			}
 		}
 		return nil
 	}, func() {
-		if m.State != 0 && (m.Writable() != nil || !q.Writable()) {
-			mode = copyMode
-		} else if mode == imagesMode {
-			mode = dataMode
-		}
-		replace(q, d, p, p+"   "+m.String(), m)
-		nextPoll = time.Now().Add(4 * time.Second)
-		notify(m.Report())
+		acceptDisc(p, d, m, q, original, renamed, attach)
 	})
+}
+
+func acceptDisc(p string, r io.Closer, m mmc.Status, q, original *disc.Volume, renamed int, attach bool) {
+	nextPoll = time.Now().Add(4 * time.Second)
+	name := p + "   " + m.String()
+	if attach && m.State == 0 {
+		// No directory to merge. Preserve all choices and undo history.
+		if reader != nil {
+			reader.Close()
+		}
+		dev, reader, medium, sourceName = p, r, m, name
+		notify(m.Report())
+		return
+	}
+	custom := val(label)
+	keepLabel := attach && custom != baselineLabel
+	if !attach && m.State != 0 && (m.Writable() != nil || !q.Writable()) {
+		mode = copyMode
+	} else if mode == imagesMode {
+		mode = dataMode
+	}
+	replace(q, r, p, name, m)
+	notify(m.Report())
+	if original != nil {
+		remember(snapshot{v: original})
+		if keepLabel {
+			label.SetAttribute("VALUE", custom)
+		}
+		text := "已读取光盘，保留待刻录文件。"
+		if renamed > 0 {
+			text += fmt.Sprintf("已为 %d 个同名项添加序号。", renamed)
+		}
+		notify(text)
+	}
 }
 
 func syncInput() {
@@ -498,7 +543,7 @@ func burn() {
 	if check {
 		verifyText = "开启"
 	}
-	msg := fmt.Sprintf("目标 %s     格式 %s     卷标 %s\n\n%s\n速度 %s     回读校验 %s\n\n实验性写入存在失败风险，请只用已备份的测试盘。写入不可撤销，隐藏不释放空间。", p, vol.FormatName(), vol.Label, summary.GetAttribute("TITLE"), rates[prefs.rate], verifyText)
+	msg := fmt.Sprintf("目标 %s     格式 %s     卷标 %s\n\n%s\n速度 %s     回读校验 %s\n\n请确认已备份重要数据。写入不可撤销，隐藏文件不会释放空间。", p, vol.FormatName(), vol.Label, summary.GetAttribute("TITLE"), rates[prefs.rate], verifyText)
 	if vol.HistoryTrack() > 0 {
 		msg += fmt.Sprintf("\n\n混合盘将沿用第 %d 条轨道的 %s，仅保留当前列表中的文件。早期其他格式的独有文件留在原轨道，不会自动合并。", vol.HistoryTrack(), vol.FormatName())
 	}

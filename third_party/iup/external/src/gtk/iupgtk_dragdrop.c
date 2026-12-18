@@ -91,21 +91,22 @@ static void gtkDragDataGet(GtkWidget *widget, GdkDragContext *drag_context, GtkS
 #else
     type = seldata->type;
 #endif
-    if (action != GDK_ACTION_MOVE && action != GDK_ACTION_COPY)
-      return;
-
-    size = cbDragDataSize(ih, type);
-    if (size <= 0)
-      return;
-
-    sourceData = malloc(size);
-
-    /* fill data */
-    cbDragData(ih, type, sourceData, size);
-
-    gtk_selection_data_set(seldata, gdk_atom_intern(type, FALSE), 8, (guchar*)sourceData, size);
-
-    free(sourceData);
+    /* Some file managers ask for the URI list before selecting COPY. */
+    if (action == GDK_ACTION_MOVE || action == GDK_ACTION_COPY ||
+        (!action && (!strcmp(type, "text/uri-list") || !strcmp(type, "text/ukui_idm"))))
+    {
+      size = cbDragDataSize(ih, type);
+      if (size > 0)
+      {
+        sourceData = malloc(size);
+        if (sourceData && cbDragData(ih, type, sourceData, size) != IUP_IGNORE)
+          gtk_selection_data_set(seldata, gdk_atom_intern(type, FALSE), 8, (guchar*)sourceData, size);
+        free(sourceData);
+      }
+    }
+#if GTK_CHECK_VERSION(2, 14, 0)
+    g_free(type);
+#endif
   }
 
   (void)widget;
@@ -208,12 +209,17 @@ static GtkTargetList* gtkCreateTargetList(const char* value)
   char valueTemp2[256];
   int info = 0;
 
+  if (strlen(value) >= sizeof(valueCopy))
+  {
+    gtk_target_list_unref(targetlist);
+    return NULL;
+  }
   strcpy(valueCopy, value);
   while (iupStrToStrStr(valueCopy, valueTemp1, valueTemp2, ',') > 0)
   {
     gtk_target_list_add(targetlist, gdk_atom_intern(valueTemp1, FALSE), 0, info++);
 
-    if (iupStrEqualNoCase(valueTemp2, valueTemp1))
+    if (!*valueTemp2 || iupStrEqualNoCase(valueTemp2, valueTemp1))
       break;
 
     strcpy(valueCopy, valueTemp2);
@@ -324,46 +330,72 @@ static int gtkSetDragSourceAttrib(Ihandle* ih, const char* value)
 /******************************************************************************************/
 
 
+/* File drops add references to a project. Some versions of Peony offer
+   only MOVE by default. We never request deletion, even for those drags. */
+static gboolean gtkFileDragMotion(GtkWidget *widget, GdkDragContext *context,
+                                  gint x, gint y, guint time, Ihandle *ih)
+{
+  GdkAtom target = gtk_drag_dest_find_target(widget, context, NULL);
+  (void)x;
+  (void)y;
+  (void)ih;
+  if (target == GDK_NONE)
+    return FALSE;
+  gdk_drag_status(context, GDK_ACTION_COPY, time);
+  return TRUE;
+}
+
+static gboolean gtkFileDragDrop(GtkWidget *widget, GdkDragContext *context,
+                                 gint x, gint y, guint time, Ihandle *ih)
+{
+  GdkAtom target = gtk_drag_dest_find_target(widget, context, NULL);
+  (void)x;
+  (void)y;
+  (void)ih;
+  if (target == GDK_NONE)
+    return FALSE;
+  gtk_drag_get_data(widget, context, target, time);
+  return TRUE;
+}
+
 static void gtkDropFileDragDataReceived(GtkWidget* w, GdkDragContext* context, int x, int y,
                                         GtkSelectionData* seldata, guint info, guint time, Ihandle* ih)
 {
-  gchar **uris = NULL, *data = NULL;
+  gchar **uris;
   int i, count;
-
   IFnsiii cb = (IFnsiii)IupGetCallback(ih, "DROPFILES_CB");
-  if (!cb) return; 
-
-#if GTK_CHECK_VERSION(2, 6, 0)
-#if GTK_CHECK_VERSION(2, 14, 0)
-  data = (char*)gtk_selection_data_get_data(seldata);
-#else
-  data = (char*)seldata->data;
-#endif
-  uris = g_uri_list_extract_uris(data);
-#endif
-
-  if (!uris)
-    return;
-
-  count = 0;
-  while (uris[count])
-    count++;
-
-  for (i=0; i<count; i++)
+  uris = cb ? gtk_selection_data_get_uris(seldata) : NULL;
+  if (!uris || !uris[0])
   {
-    char* filename = uris[i];
-    if (iupStrEqualPartial(filename, "file://"))
-    {
-      filename += strlen("file://");
-      if (filename[2] == ':')  /* in Windows there is an extra '/' at the beginning. */
-        filename++;
-    }
-    if (cb(ih, filename, count-i-1, x, y) == IUP_IGNORE)
-      break;
+    g_strfreev(uris);
+    gtk_drag_finish(context, FALSE, FALSE, time);
+    return;
   }
 
-  g_strfreev (uris);
-  (void)time;
+  /* Convert the whole batch before notifying IUP. Decode each URI exactly
+     once, keep literal '+' characters and never treat remote hosts as paths. */
+  for (count = 0; uris[count]; count++)
+  {
+    gchar* host = NULL;
+    gchar* path = g_filename_from_uri(uris[count], &host, NULL);
+    gboolean local = !host || !*host || !g_ascii_strcasecmp(host, "localhost");
+    g_free(host);
+    if (!path || !local)
+    {
+      g_free(path);
+      g_strfreev(uris);
+      gtk_drag_finish(context, FALSE, FALSE, time);
+      return;
+    }
+    g_free(uris[count]);
+    uris[count] = path;
+  }
+  for (i = 0; i < count; i++)
+    if (cb(ih, uris[i], count-i-1, x, y) == IUP_IGNORE)
+      break;
+
+  g_strfreev(uris);
+  gtk_drag_finish(context, i == count, FALSE, time);
   (void)info;
   (void)w;
   (void)context;
@@ -373,9 +405,11 @@ static int gtkSetDropFilesTargetAttrib(Ihandle* ih, const char* value)
 {
   if (iupStrBoolean(value))
   {
-    GtkTargetEntry dragtypes[] = { { "text/uri-list", 0, 0 } };
-    gtk_drag_dest_set(ih->handle, GTK_DEST_DEFAULT_ALL, dragtypes,
+    GtkTargetEntry dragtypes[] = { { "text/uri-list", GTK_TARGET_OTHER_APP, 0 } };
+    gtk_drag_dest_set(ih->handle, GTK_DEST_DEFAULT_HIGHLIGHT, dragtypes,
                       sizeof(dragtypes) / sizeof(dragtypes[0]), GDK_ACTION_COPY);
+    g_signal_connect(G_OBJECT(ih->handle), "drag-motion", G_CALLBACK(gtkFileDragMotion), ih);
+    g_signal_connect(G_OBJECT(ih->handle), "drag-drop", G_CALLBACK(gtkFileDragDrop), ih);
     g_signal_connect(G_OBJECT(ih->handle), "drag_data_received", G_CALLBACK(gtkDropFileDragDataReceived), ih);
   }
   else

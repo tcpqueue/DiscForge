@@ -237,18 +237,25 @@ func ejectDrive() {
 func refreshMedia() {
 	var paths []string
 	task("正在查找光驱…", func() error { paths = mmc.Drives(); return nil }, func() {
-		initial := len(known) == 0
-		setDrives(paths)
-		previousFailed = ""
-		if initial && len(paths) > 0 && !dirtyProject() {
-			drive.SetAttribute("VALUE", 1)
-		}
-		if pick() != "" && !dirtyProject() {
-			readDrive()
-		} else {
-			notify("光驱列表已刷新")
-		}
+		refreshDriveList(paths, readDrive)
 	})
+}
+
+func refreshDriveList(paths []string, read func()) {
+	initial := len(known) == 0
+	setDrives(paths)
+	previousFailed = ""
+	if initial && len(paths) > 0 && (!dirtyProject() || len(paths) == 1 && canAttachDisc()) {
+		drive.SetAttribute("VALUE", 1)
+	}
+	switch {
+	case pick() == "":
+		notify("光驱列表已刷新，请选择目标光驱。")
+	case dirtyProject() && !canAttachDisc():
+		notify("已保留当前目录和待写入的修改。换盘前请先保存项目。")
+	default:
+		read()
+	}
 }
 func primaryAction() {
 	switch mode {
@@ -379,7 +386,7 @@ func buildUI() {
 		if pick() == "" {
 			watching = false
 			// Changing the output must not discard the loaded source.
-		} else if !dirtyProject() {
+		} else if !dirtyProject() || canAttachDisc() {
 			readDrive()
 		}
 		updatePrimary()

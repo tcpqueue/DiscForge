@@ -1,6 +1,6 @@
 # 映刻 DiscForge 0.5.0 验证范围
 
-**本轮不操作实体盘，不使用 Windows 虚拟光驱。** 以前在单张 Windows 制作的 UDF 1.02 DVD+R 上做过一次追加。该经验不能推及本版的其他版本、介质或驱动。Windows 7 SP1 / 8.x 兼容包仍为试验版本。
+**本轮不操作实体盘，不使用 Windows 虚拟光驱。** 以前在单张 Windows 制作的 UDF 1.02 DVD+R 上做过一次追加。该经验不能推及本版的其他版本、介质或驱动。Windows 7 SP1 / 8.x 兼容包尚未在目标系统上实测。
 
 - Windows 11 使用标准版和兼容版构建，检查目标、名称、格式、按钮的实际窗口坐标，以及 100% 到 250% 的 DPI 消息切换、下拉菜单、项目状态及修改时间。模拟缩放不等同于多台实体显示器。
 - 六个 UDF 版本各生成新建、追加和另存镜像。回读检查版本、卷标、目录、修改时间和文件内容。独立会话样本的第二轨起始扇区为 896。另存时保留源区段，避免新布局覆盖旧的读取地址。
@@ -31,7 +31,7 @@ DF_UDF_REFERENCES="$samples" DF_REV_SAMPLES="$samples" go test -count=1 -v ./dis
 
 ## 文件列表中的修改时间
 
-**Windows 虚拟光驱挂载仍未通过稳定性验收。** 本轮 Windows 检查直接用映刻打开镜像，没有执行系统装载或操作实体光盘。Windows 7/8 兼容包继续标注实验性，仅在 Windows 11 上测试。
+**Windows 虚拟光驱挂载仍未通过稳定性验收。** 本轮 Windows 检查直接用映刻打开镜像，没有执行系统装载或操作实体光盘。Windows 7/8 兼容包仅在 Windows 11 上测试。
 
 0.4.1 在合成的 UDF 1.02 样本中把修改时间读成了负年份。普通文件项的时间位于字节偏移 84，扩展文件项在偏移 92，见 [ECMA-167 第四部分 14.9.13 和 14.17.14](https://ecma-international.org/wp-content/uploads/ECMA-167_3rd_edition_june_1997.pdf#page=101)。新版区分两种文件项，同时处理 UDF 的分钟偏移和 [ISO9660 目录记录的 15 分钟偏移](https://ecma-international.org/wp-content/uploads/ECMA-119_5th_edition_december_2024.pdf#page=49)。
 

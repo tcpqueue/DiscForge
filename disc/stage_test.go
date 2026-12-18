@@ -214,3 +214,78 @@ func TestAmbiguousLast(t *testing.T) {
 		t.Fatal("ambiguous bridge accepted", e)
 	}
 }
+
+func TestAttachRecordedDiscAfterDrop(t *testing.T) {
+	for _, fs := range []string{"ISO", "UDF"} {
+		t.Run(fs, func(t *testing.T) {
+			old := New(fs, "disc")
+			local := New("ISO", "project")
+			add := func(v *Volume, data string) {
+				dir := filepath.Join(t.TempDir(), "目录")
+				if err := os.Mkdir(dir, 0755); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"相同.txt", data} {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := v.Root.Stage([]string{dir}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			add(old, "recorded")
+			add(local, "pending")
+			if err := local.Root.Folder("empty"); err != nil {
+				t.Fatal(err)
+			}
+			var image bytes.Buffer
+			if err := old.Build(&image, 0, 65536); err != nil {
+				t.Fatal(err)
+			}
+			end := image.Len() / B
+			base, err := Open(bytes.NewReader(image.Bytes()), 0, end)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, count, err := base.WithPending(local)
+			if err != nil || count != 1 || out.Format != fs || out.Label != "disc" || out.Root.Find("empty") == nil {
+				t.Fatal(err, count)
+			}
+			if base.Root.Pending() || len(base.Root.Find("目录").Kids) != 2 || local.Root.Find("目录").Find("相同.txt") == nil {
+				t.Fatal("input changed")
+			}
+			checkContent := func(v *Volume) {
+				t.Helper()
+				dir := v.Root.Find("目录")
+				for name, want := range map[string]string{"recorded": "recorded", "pending": "pending", "相同.txt": "recorded", "相同 (2).txt": "pending"} {
+					var data bytes.Buffer
+					if dir == nil || dir.Find(name) == nil || dir.Find(name).Stream(v.R, &data) != nil || data.String() != want {
+						t.Fatalf("bad merge %s", name)
+					}
+				}
+			}
+			checkContent(out)
+			// Write a new session to memory and verify both versions survive.
+			var session bytes.Buffer
+			if err := out.Build(&session, end, 65536); err != nil {
+				t.Fatal(err)
+			}
+			image.Write(session.Bytes())
+			last, err := ReadProject(bytes.NewReader(image.Bytes()), []int{0, end}, image.Len()/B, func(i, x int) (int, error) { return end, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkContent(last)
+		})
+	}
+}
+func TestAttachRejectsOtherReaders(t *testing.T) {
+	recorded := New("ISO", "disc")
+	recorded.End = 500
+	for _, v := range []*Volume{recorded, {Root: &Node{Dir: true}, R: bytes.NewReader(nil)}, {Root: &Node{Dir: true, Kids: []*Node{{Name: "other", Mounted: true, Source: "x"}}}}} {
+		if out, _, err := recorded.WithPending(v); err == nil || out != nil {
+			t.Fatal("accepted nonlocal source")
+		}
+	}
+}

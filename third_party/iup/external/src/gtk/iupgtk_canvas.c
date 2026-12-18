@@ -265,26 +265,27 @@ static gboolean gtkCanvasButtonEvent(GtkWidget *widget, GdkEventButton *evt, Iha
 {
   if (evt->type == GDK_BUTTON_PRESS)
   {
-    gtk_grab_add(widget);
+    /* Native GTK drag sources manage their own grab. */
+    if (!iupAttribGetBoolean(ih, "DRAGSOURCE"))
+      gtk_grab_add(widget);
 
     /* Force focus on canvas click */
     if (iupAttribGetBoolean(ih, "CANFOCUS"))
       gtk_widget_grab_focus(ih->handle);
   }
-  else  /* GDK_BUTTON_RELEASE */
-  {
+  else if (!iupAttribGetBoolean(ih, "DRAGSOURCE"))
     gtk_grab_remove(widget);
-  }
 
-  iupgtkButtonEvent(widget, evt, ih);
-
-  return TRUE; /* stop other handlers from being invoked */
+  if (iupgtkButtonEvent(widget, evt, ih))
+    return TRUE;
+  /* Leave the press and release available to gtk_drag_source_set. */
+  return !iupAttribGetBoolean(ih, "DRAGSOURCE");
 }
 
 static gboolean gtkCanvasMotionNotifyEvent(GtkWidget *widget, GdkEventMotion *evt, Ihandle *ih)
 {
   iupgtkMotionNotifyEvent(widget, evt, ih);
-  return TRUE; /* stop other handlers from being invoked */
+  return !iupAttribGetBoolean(ih, "DRAGSOURCE");
 }
 
 gboolean gtkCanvasFocusOutEvent(GtkWidget *widget, GdkEventFocus *evt, Ihandle *ih)

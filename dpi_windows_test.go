@@ -162,6 +162,74 @@ func TestWindowDPI(t *testing.T) {
 		t.Fatal("reset or drop target")
 	}
 	t.Log("sort, range selection, select-all, navigation, modes, format, reset and drop target OK")
+	// Stage through the real asynchronous UI, then simulate an empty drive
+	// receiving media. No drive is opened and no image is mounted.
+	if dir := os.Getenv("DF_TIME_SAMPLES"); dir != "" {
+		for _, name := range []string{"date-ISO.iso", "date-VAT.iso", "date-Master.iso"} {
+			replace(blank(), nil, "", "新建项目", mmc.Status{})
+			setDrives(nil)
+			path := filepath.Join(t.TempDir(), "待写入.txt")
+			if err := os.WriteFile(path, []byte("pending"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			addPaths(vol.Root, []string{path})
+			deadline := time.Now().Add(3 * time.Second)
+			for busy && time.Now().Before(deadline) {
+				dispatchJobs()
+				iup.LoopStep()
+				time.Sleep(time.Millisecond)
+			}
+			if busy || !canAttachDisc() || !dirtyProject() {
+				t.Fatal("project not ready after drop")
+			}
+			label.SetAttribute("VALUE", "自定名称")
+			format.SetAttribute("VALUE", 4)
+			read := 0
+			refreshDriveList([]string{"test-drive"}, func() {
+				read++
+				if pick() != "test-drive" {
+					t.Fatal("lost drive selection")
+				}
+				acceptDisc(pick(), nil, mmc.Status{}, blank(), nil, 0, true)
+			})
+			if read != 1 || len(historyEdits) != 1 || selectedRevision() != 0x200 || val(label) != "自定名称" || len(rows) != 1 {
+				t.Fatal("blank disc lost staged data")
+			}
+			refreshDriveList([]string{"test-drive"}, func() {
+				read++
+				base, f, err := loadImage(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, n, err := base.WithPending(vol)
+				if err != nil {
+					f.Close()
+					t.Fatal(err)
+				}
+				m := mmc.Status{State: 1, Profile: 0x1b, Track: 2, Valid: true, Free: 10000, End: base.End, Next: (base.End + 15) / 16 * 16}
+				if name == "date-Master.iso" {
+					m.ReadOnly = true
+					m.State = 2
+				}
+				acceptDisc(pick(), f, m, out, base, n, true)
+				refresh()
+			})
+			if read != 2 || mode != dataMode || !dirtyProject() || val(label) != "自定名称" || len(entries) != 2 || vol.Root.Find("待写入.txt") == nil || vol.Root.Find("时间.txt") == nil || canAttachDisc() {
+				t.Fatalf("insertion did not merge %s %+v", name, entries)
+			}
+			if name == "date-Master.iso" && primary.GetAttribute("TITLE") != "转存新盘" {
+				t.Fatal("read-only disc allowed burn")
+			}
+			refreshDriveList([]string{"test-drive"}, func() { t.Fatal("duplicate merge") })
+			undoEdit()
+			if len(entries) != 1 || vol.Root.Find("时间.txt") == nil || vol.Root.Pending() {
+				t.Fatal("undo lost recorded files")
+			}
+			t.Logf("staged files + refresh + blank disc + %s + refresh again + undo OK", name)
+		}
+		replace(blank(), nil, "", "", mmc.Status{})
+		setDrives(nil)
+	}
 	// Optional synthetic images from TestReopenedModification. Open files
 	// directly in the desktop list without attaching any system volume.
 	if dir := os.Getenv("DF_TIME_SAMPLES"); dir != "" {
