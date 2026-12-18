@@ -98,7 +98,7 @@ func (v *Volume) masterMetadata(f *os.File, m []int) {
 	mirror := first + count
 	last := mirror + count
 	end := (base + last + 1 + 257 + 15) &^ 15
-	need(end <= 2295104, "元数据副本超出镜像容量")
+	need(end <= maxUDFImageBlocks, "元数据副本超出镜像容量")
 	check(f.Truncate(int64(base+dataEnd) * B))
 	check(f.Truncate(int64(end) * B))
 	write := func(at int, b []byte) { _, err := f.WriteAt(b, int64(at)*B); check(err) }

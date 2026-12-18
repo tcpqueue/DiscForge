@@ -203,20 +203,31 @@ func configure() {
 		return b
 	}
 	a, b, c := option("封盘，之后不能再追加", prefs.seal), option("刻录后回读校验", prefs.verify), option("完成后弹出光盘", prefs.eject)
+	var advanced H
+	controls := []H{row(iup.Label("刻录速度"), iup.Fill(), rate), b, c, a}
+	if dev != "" && medium.BluRay() {
+		advanced = option("高级选项  允许蓝光使用其他 UDF 版本", advancedBD)
+		controls = append(controls, advanced, secondary("其他设备可能无法读取。此设置仅对当前盘片生效。"))
+	}
 	ok := false
 	done := func(text string, apply bool) H {
 		return scaled(iup.Button(text), "PADDING=14x4").SetCallback("ACTION", iup.ActionFunc(func(H) int { ok = apply; return iup.CLOSE }))
 	}
-	dlg := iup.Dialog(iup.Vbox(row(iup.Label("刻录速度"), iup.Fill(), rate), b, c, a, spacer(0, 5), row(iup.Fill(), done("取消", false), done("确定", true))).SetAttributes(layout("MARGIN=22x20,GAP=15"))).SetAttributes("PARENTDIALOG=main,RESIZE=NO").SetAttribute("TITLE", "刻录设置")
+	controls = append(controls, spacer(0, 5), row(iup.Fill(), done("取消", false), done("确定", true)))
+	dlg := iup.Dialog(iup.Vbox(controls...).SetAttributes(layout("MARGIN=22x20,GAP=15"))).SetAttributes("PARENTDIALOG=main,RESIZE=NO").SetAttribute("TITLE", "刻录设置")
 	defer dlg.Destroy()
 	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	if ok {
+		defer refresh()
 		if n := rate.GetInt("VALUE"); n > 0 && n <= len(rates) {
 			prefs.rate = n - 1
 		}
 		prefs.seal = val(a) == "ON"
 		prefs.verify = val(b) == "ON"
 		prefs.eject = val(c) == "ON"
+		if advanced != 0 {
+			advancedBD = val(advanced) == "ON"
+		}
 	}
 }
 func ejectDrive() {
@@ -326,7 +337,14 @@ func buildUI() {
 		return iup.DEFAULT
 	})
 	label.SetCallback("VALUECHANGED_CB", onMetadataEdit)
-	format.SetCallback("VALUECHANGED_CB", onMetadataEdit)
+	format.SetCallback("VALUECHANGED_CB", iup.ValueChangedFunc(func(H) int {
+		if !busy && !bindingLayout && primary != 0 && dev != "" && vol.End == 0 {
+			refresh()
+		} else {
+			updatePrimary()
+		}
+		return iup.DEFAULT
+	}))
 	files = fileView()
 	heading = textLabel(navTitle[0]).SetAttributes("FONTSIZE=16,FONTSTYLE=Bold")
 	footer = scaled(secondary(""), "EXPAND=HORIZONTAL,RASTERSIZE=1x24")
@@ -431,6 +449,9 @@ func updatePrimary() {
 		} else if dev != "" && (medium.Writable() != nil || !vol.Writable()) && vol.End > 0 {
 			text = "转存新盘"
 		}
+	}
+	if mode == dataMode && dev != "" && pick() == dev && vol.Writable() && medium.Writable() == nil && projectRevision() > 0 && checkFormat(medium, projectRevision(), prefs.seal) != nil {
+		ready = false
 	}
 	if offlineSource != "" && mode != imagesMode {
 		ready = false
@@ -542,6 +563,12 @@ func updateWorkspace(count, total, pending int) {
 		note = fmt.Sprintf("混合盘沿用第 %d 条轨道的 %s。早期文件可在光驱工具中查看。", vol.HistoryTrack(), vol.FormatName())
 	case mode == dataMode && dev != "" && !vol.Writable():
 		note = "当前文件系统仅可读取，请转存到新盘。"
+	case mode == dataMode && dev != "" && vol.Writable() && medium.Writable() == nil && projectRevision() > 0 && checkFormat(medium, projectRevision(), prefs.seal) != nil:
+		note = checkFormat(medium, projectRevision(), prefs.seal).Error()
+	case mode == dataMode && dev != "" && medium.NonStandardBD(projectRevision()):
+		note = "当前蓝光 UDF 版本可能无法在其他设备上读取。推荐使用 UDF 2.50。"
+	case mode == dataMode && dev != "" && medium.Random() && (vol.RandomWritable() || vol.End == 0 && selectedRevision() > 0):
+		note = "UDF 数据盘会保留旧文件区，写入新目录并强制回读校验。"
 	case mode == dataMode && used > capacity:
 		note = "超出参考容量，请核对目标介质。"
 	}

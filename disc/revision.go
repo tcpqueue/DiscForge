@@ -2,8 +2,15 @@ package disc
 
 import "fmt"
 
-// Revision values use UDF's binary coded decimal notation. A new project
-// defaults to 2.01. Once a disc is open, only its descriptors determine it.
+// trackEnd rounds a track length independently of the CD start address.
+func (v *Volume) trackEnd(start, minEnd int) int {
+	alignment := 16
+	if v.trackBlock == 32 {
+		alignment = 32
+	}
+	return start + (minEnd-start+alignment-1)/alignment*alignment
+}
+
 func knownRevision(rev int) bool {
 	switch rev {
 	case 0x102, 0x150, 0x200, 0x201, 0x250, 0x260:
@@ -17,6 +24,9 @@ func RevisionName(rev int) string {
 	}
 	return fmt.Sprintf("UDF %x.%02x", rev>>8, rev&255)
 }
+
+// Revision values use UDF's binary coded decimal notation. A new UDF
+// project defaults to 2.01. Open volumes keep their recorded revision.
 func (v *Volume) UDFRevision() int {
 	if v.Format != "UDF" {
 		return 0

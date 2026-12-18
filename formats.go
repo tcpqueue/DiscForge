@@ -2,8 +2,30 @@ package main
 
 import (
 	"discforge/disc"
+	"discforge/mmc"
+	"fmt"
 	"strconv"
 )
+
+// Explicit opt-in is scoped to the current disc. It never enables LOW
+// or changes the recorded revision on an existing project.
+var advancedBD bool
+
+func checkFormat(s mmc.Status, rev int, final bool) error {
+	if err := s.CheckUDF(rev, final); err != nil {
+		return err
+	}
+	if s.NonStandardBD(rev) && !advancedBD {
+		return fmt.Errorf("蓝光盘推荐 UDF 2.50。使用其他版本，请在刻录设置中开启高级选项。")
+	}
+	return nil
+}
+func projectRevision() int {
+	if vol.End > 0 {
+		return vol.UDFRevision()
+	}
+	return selectedRevision()
+}
 
 // For an existing volume the only choice is the format on the disc.
 // Never apply an index from the new-project list to a loaded image.
@@ -25,7 +47,7 @@ func showFormats(v *disc.Volume) {
 				choice = i + 1
 			}
 		}
-		format.SetAttribute("TIP", "ISO9660 同时写入 Joliet 和 Rock Ridge。UDF 1.x 写入独立会话，2.x 支持 VAT 追加或另存只读镜像。")
+		format.SetAttribute("TIP", "ISO9660 同时写入 Joliet 和 Rock Ridge。顺序盘支持独立会话或 VAT 追加。可擦写盘先校验再切换目录。蓝光推荐 UDF 2.50。其他 UDF 版本需要在刻录设置中开启高级选项。")
 	}
 	format.SetAttribute("VALUE", choice)
 	if win != 0 {

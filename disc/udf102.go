@@ -21,7 +21,7 @@ func (v *Volume) MasteredSession() bool {
 // descriptor, a consistent terminal anchor, and ordinary, unaliased entries.
 // Standalone images and historical views are never enabled by OpenUDFAt.
 func (v *Volume) enableMastered(starts []int) {
-	if v == nil || v.Mixed || v.Partial || v.v == nil || !v.v.plain || v.v.unsupported || len(starts) == 0 || starts[0] != 0 || v.Start != starts[len(starts)-1] || v.v.base != 288 || v.End-v.Start < 576 || v.End%16 != 0 || v.Start%16 != 0 {
+	if v == nil || v.Mixed || v.Partial || v.v == nil || !v.v.plain || v.v.unsupported || len(starts) == 0 || starts[0] != 0 || v.Start != starts[len(starts)-1] || v.v.base != 288 || v.End-v.Start < 576 || (v.End-v.Start)%16 != 0 {
 		return
 	}
 	m, e := v.inspectMaster()
@@ -154,7 +154,7 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 	start := a.pos
 	m := v.v.master
 	rev := v.UDFRevision()
-	need(v.MasteredSession() && start >= v.End && start%16 == 0, "无法生成独立会话")
+	need(v.MasteredSession() && start >= v.End && (start%16 == 0 || v.trackBlock == 1), "无法生成独立会话")
 	ids, ident := map[*Node]int{}, map[*Node]int{}
 	nf, nd, next, fe := 0, 0, m.next, start+2
 	var dirs, files []*Node
@@ -206,7 +206,7 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 			need(pos <= capacity, "容量不足")
 		}
 	}
-	end := (pos + 280 + 15) &^ 15
+	end := v.trackEnd(start, pos+280)
 	if end < start+768 {
 		end = start + 768
 	}

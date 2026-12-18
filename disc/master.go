@@ -13,7 +13,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 	rev := v.UDFRevision()
 	need(knownRevision(rev), "无法按此原始 UDF 版本另存，请先转存到新项目")
 	c := v.Clone()
-	c.v, c.Start, c.End, c.newRevision = nil, 0, 0, rev
+	c.v, c.random, c.Start, c.End, c.newRevision = nil, nil, 0, 0, rev
 	c.Root.Walk(func(n *Node) {
 		if !n.Dir && n.Source == "" {
 			n.repack = true
@@ -31,7 +31,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 			os.Remove(path)
 		}
 	}()
-	check(c.Build(f, 0, 2295104))
+	check(c.Build(f, 0, maxUDFImageBlocks))
 	c.Progress.Stage("正在整理只读 UDF 目录")
 	st, e := f.Stat()
 	check(e)

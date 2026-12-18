@@ -4,6 +4,7 @@ package mmc
 import (
 	"bytes"
 	"crypto/sha256"
+	"discforge/disc"
 	"encoding/binary"
 	"fmt"
 	"hash"
@@ -45,6 +46,8 @@ func checkTransfer(op byte, b []byte, n int, out bool) error {
 	min := len(b)
 	if !out {
 		switch op {
+		case 0x46:
+			min = 8
 		case 0x51:
 			min = 12
 		case 0x52:
@@ -64,6 +67,10 @@ func checkTransfer(op byte, b []byte, n int, out bool) error {
 		return nil
 	}
 	switch op {
+	case 0x46:
+		if len(b) > 8 && be.Uint32(b) > 4 && n < 12 {
+			return fmt.Errorf("光驱功能描述符被截断")
+		}
 	case 0x23:
 		if int(b[3])+4 > n {
 			return fmt.Errorf("格式容量表被截断")
@@ -119,6 +126,7 @@ func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
 }
 
 type Status struct {
+	randomUDF                                              *disc.RandomUDF
 	Unformatted                                            bool
 	Total                                                  int
 	ReadOnly                                               bool
@@ -129,7 +137,7 @@ type Status struct {
 }
 
 func (s Status) String() string {
-	p := map[int]string{0x12: "DVD-RAM", 0x15: "DVD-R DL", 0x2b: "DVD+R DL", 0x1b: "DVD+R", 0x1a: "DVD+RW", 0x11: "DVD-R", 0x13: "DVD-RW", 0x14: "DVD-RW", 8: "CD-ROM", 9: "CD-R", 10: "CD-RW", 0x10: "DVD-ROM", 0x41: "BD-R", 0x43: "BD-RE"}[s.Profile]
+	p := map[int]string{0x12: "DVD-RAM", 0x15: "DVD-R DL", 0x2b: "DVD+R DL", 0x1b: "DVD+R", 0x1a: "DVD+RW", 0x2a: "DVD+RW DL", 0x11: "DVD-R", 0x13: "DVD-RW", 0x14: "DVD-RW", 8: "CD-ROM", 9: "CD-R", 10: "CD-RW", 0x10: "DVD-ROM", 0x41: "BD-R", 0x43: "BD-RE"}[s.Profile]
 	if p == "" {
 		p = fmt.Sprintf("MMC %04x", s.Profile)
 	}
@@ -315,7 +323,7 @@ func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, v
 	if e = s.Writable(); e != nil {
 		return e
 	}
-	if s.Key != expect.Key || s.Next != expect.Next || s.Profile != expect.Profile || s.Track != expect.Track || s.End != expect.End || s.Free != expect.Free {
+	if s.randomUDF != nil || !s.sameTarget(expect) {
 		return fmt.Errorf("盘片或写入位置已变化")
 	}
 	stat, e := f.Stat()
@@ -335,7 +343,7 @@ func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, v
 	if s.Random() {
 		b := make([]byte, 7)
 		if _, e = f.ReadAt(b, 16*B); e != nil || string(b) != "\x01CD001\x01" {
-			return fmt.Errorf("可擦写盘当前仅支持 ISO9660")
+			return fmt.Errorf("可擦写盘的 UDF 写入需要可验证的目录更新计划")
 		}
 	}
 	blocks := 16

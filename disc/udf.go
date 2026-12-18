@@ -611,7 +611,7 @@ func (a *writer) udf(vol *Volume, cap int) {
 	// UDF 2.01 §6.10.1.3. N is the last recorded sector (inclusive).
 	// Reserve the entire closing area before writing either descriptor.
 	const closingBlocks = 257
-	end := (a.pos + closingBlocks + 15) &^ 15
+	end := vol.trackEnd(start, a.pos+closingBlocks)
 	if end < start+320 {
 		end = start + 320
 	}
