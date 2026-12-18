@@ -65,7 +65,7 @@ func newProject() {
 		mode = dataMode
 		// Keep waiting for a disc in an empty drive. Detach from a loaded
 		// source so creating a new project cannot immediately reopen it.
-		watching = dev == "" && pick() != "" && canAttachDisc()
+		watching = dev == "" && (pick() != "" || watching && len(known) == 0) && canAttachDisc()
 		if !watching {
 			drive.SetAttribute("VALUE", len(known)+1)
 		}

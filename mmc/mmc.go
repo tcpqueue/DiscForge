@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"strings"
@@ -144,6 +145,28 @@ func (s Status) Report() string {
 	}
 	return fmt.Sprintf("%s\n末次会话状态 %d  •  记录末端 %d  •  下一写入位置 %d\n%s", s, s.Session, s.End, s.Next, strings.Join(a, "\n"))
 }
+
+// A UDF volume recognition sequence and end anchor can be identical
+// across unrelated discs of the same size. Sample the primary descriptor
+// (including the volume set identifier) as well. Missing or unreadable
+// optional samples must not prevent recovery of a damaged disc.
+func (d *Drive) sampleUDF(h hash.Hash, start, end int, first []byte) {
+	if end <= start+256 || string(first[1:6]) != "BEA01" {
+		return
+	}
+	buf := make([]byte, B)
+	if _, e := d.ReadAt(buf, int64(start+256)*B); e != nil || binary.LittleEndian.Uint16(buf) != 2 {
+		return
+	}
+	lba := int(binary.LittleEndian.Uint32(buf[20:]))
+	if lba <= start || lba >= end {
+		return
+	}
+	if _, e := d.ReadAt(buf, int64(lba)*B); e == nil && binary.LittleEndian.Uint16(buf) == 1 {
+		h.Write(buf)
+	}
+}
+
 func (d *Drive) Probe() (s Status, err error) {
 	c, e := d.get(0x46, 0, 0, 8)
 	if e != nil {
@@ -228,6 +251,9 @@ func (d *Drive) Probe() (s Status, err error) {
 				return s, e
 			}
 			hash.Write(b)
+			if l == 16 || l == s.Start+16 {
+				d.sampleUDF(hash, l-16, s.End, b)
+			}
 		}
 	}
 	if s.State < 2 {

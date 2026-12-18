@@ -419,5 +419,29 @@ func checkDriveRemoval(t *testing.T) {
 			t.Fatal("undo restored stale reader")
 		}
 	}
-	t.Log("device loss closes handle, protects edits and rebinds undo only for original disc")
+	// A write attempt releases the original handle before opening the
+	// drive exclusively. If that fails, a blank target must stay local.
+	target := fake("write-target")
+	replace(blank(), target, target.Path, "测试空白盘", mmc.Status{Profile: 0x1b})
+	if err := vol.Root.Folder("未写入"); err != nil {
+		t.Fatal(err)
+	}
+	changed = true
+	target.Close()
+	finishDisconnect(target.Path)
+	if reader != nil || vol.R != nil || dev != "" || offlineSource != "" || !dirtyProject() || vol.Root.Find("未写入") == nil {
+		t.Fatal("failure to open blank target lost the local project")
+	}
+	replace(blank(), nil, "", "", mmc.Status{})
+	setDrives(nil)
+	prev := watching
+	defer func() { watching = prev }()
+	for _, auto := range []bool{true, false} {
+		watching = auto
+		newProject()
+		if watching != auto {
+			t.Fatal("new project changed discovery mode without a drive")
+		}
+	}
+	t.Log("device loss, original-disc undo, blank target failure and initial discovery OK")
 }

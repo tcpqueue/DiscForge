@@ -74,6 +74,10 @@ func notify(s string) {
 }
 func post(s string) { reportProgress(s, 0, 0) }
 func task(status string, fn func() error, done func()) {
+	taskWithFailure(status, fn, done, nil)
+}
+
+func taskWithFailure(status string, fn func() error, done, failed func()) {
 	if busy {
 		return
 	}
@@ -87,6 +91,9 @@ func task(status string, fn func() error, done func()) {
 			jobs <- func() {
 				endTask()
 				if e != nil {
+					if failed != nil {
+						failed()
+					}
 					notify("操作未完成\n" + e.Error())
 					message(e.Error())
 				} else {
@@ -262,7 +269,7 @@ func openImage(p string) {
 		return
 	}
 	var q *disc.Volume
-	var f *os.File
+	var f *imageSource
 	task("读取镜像目录…", func() error {
 		var e error
 		q, f, e = loadImage(p)
@@ -283,12 +290,15 @@ func ensureSource() error {
 	if offlineSource != "" {
 		return fmt.Errorf("原光盘已断开，请重新连接光驱并放入原盘。")
 	}
+	if f, ok := vol.R.(*imageSource); ok {
+		return f.check()
+	}
 	if d, ok := vol.R.(*mmc.Drive); ok {
 		s, e := d.Probe()
 		if e != nil {
 			return e
 		}
-		if s.Key != medium.Key {
+		if !matchesSource(s) {
 			return fmt.Errorf("盘片已经更换。请重新读取光盘。")
 		}
 	}
@@ -624,7 +634,8 @@ func burn() {
 	if !confirm(msg) {
 		return
 	}
-	task("检查目标盘…", func() error {
+	released := false
+	taskWithFailure("检查目标盘…", func() error {
 		var s mmc.Status
 		if dev != "" {
 			s = medium
@@ -680,13 +691,10 @@ func burn() {
 			return e
 		}
 		if dev != "" {
-			reader.Close()
-			defer func() {
-				if r, err := mmc.Open(p, false); err == nil {
-					reader = r
-					vol.R = r
-				}
-			}()
+			released = true
+			if e = reader.Close(); e != nil {
+				return e
+			}
 		}
 		d, e := mmc.Open(p, true)
 		if e != nil {
@@ -719,6 +727,14 @@ func burn() {
 			jobs <- readDrive
 		}
 		message(text)
+	}, func() {
+		if released {
+			// A failed write can change a disc. Only the UI thread may
+			// restore a reader, after a fresh probe of the original medium.
+			finishDisconnect(p)
+			watching = true
+			nextPoll = time.Time{}
+		}
 	})
 }
 func diagnose() {

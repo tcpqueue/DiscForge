@@ -218,8 +218,18 @@ func (n *Node) Stream(r io.ReaderAt, out io.Writer) error {
 			return e
 		}
 		defer f.Close()
-		_, e = io.CopyN(out, f, int64(n.Size))
-		return e
+		if _, e = io.CopyN(out, f, int64(n.Size)); e != nil {
+			return e
+		}
+		// A writer can still modify the file after the initial stat.
+		st, e := f.Stat()
+		if e != nil {
+			return e
+		}
+		if st.Size() != int64(n.Size) || !st.ModTime().Equal(n.Time) {
+			return fmt.Errorf("读取时源文件已变化，请重新添加：%s", n.Name)
+		}
+		return nil
 	}
 	if n.Inline != nil {
 		_, e := out.Write(n.Inline)

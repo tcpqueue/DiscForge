@@ -232,7 +232,12 @@ func ejectDrive() {
 		}
 		defer d.Close()
 		return d.Eject()
-	}, func() { notify("光盘已弹出") })
+	}, func() {
+		disconnectDrive(p)
+		if offlineSource == "" {
+			notify("光盘已弹出")
+		}
+	})
 }
 func refreshMedia() {
 	var paths []string

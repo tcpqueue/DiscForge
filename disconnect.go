@@ -36,6 +36,10 @@ func disconnectDrive(p string) {
 		return
 	}
 	reader.Close()
+	finishDisconnect(p)
+}
+
+func finishDisconnect(p string) {
 	reader = nil
 	previousFailed = ""
 	if medium.State == 0 && vol.End == 0 && vol.R == nil {

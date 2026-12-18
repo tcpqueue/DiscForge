@@ -345,6 +345,11 @@ func scanDue(now time.Time) bool {
 func waitForDisc(p string) {
 	nextPoll = time.Now().Add(emptyDriveInterval)
 	if previousFailed != p {
+		if offlineSource != "" {
+			notify("修改已保留，等待原光盘就绪。")
+			previousFailed = p
+			return
+		}
 		notify("等待光盘就绪，放入后将自动读取。若未读出，请刷新检查光驱权限。")
 		previousFailed = p
 	}
@@ -413,7 +418,7 @@ func poll() {
 				// Permission to open a new descriptor can differ from the
 				// already authorized reader. Only drop a live source when
 				// the device is gone or an opened drive reports no medium.
-				if dev == p && d != nil && !dirtyProject() {
+				if source == p && d != nil {
 					disconnectDrive(p)
 				}
 				waitForDisc(p)

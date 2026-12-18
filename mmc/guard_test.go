@@ -1,6 +1,7 @@
 package mmc
 
 import (
+	"encoding/binary"
 	"os"
 	"testing"
 )
@@ -110,6 +111,68 @@ func TestReadonlyDVDLeadout(t *testing.T) {
 		}
 		if err != nil || s.End != want || s.Writable() == nil {
 			t.Fatal(toc, s, err)
+		}
+	}
+}
+
+func TestUDFVolumeIdentity(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		id := byte(1)
+		d := Drive{mock: func(c, b []byte, out bool) error {
+			if out {
+				t.Fatal("probe attempted write")
+			}
+			switch c[0] {
+			case 0x46:
+				if fallback {
+					return os.ErrInvalid
+				}
+				b[7] = 0x10
+			case 0x51:
+				b[2] = 2
+				b[6] = 1
+			case 0x43:
+				be.PutUint16(b, 18)
+				b[6] = 1
+				b[14] = 170
+				be.PutUint32(b[16:], 768)
+			case 0x25:
+				be.PutUint32(b, 767)
+				be.PutUint32(b[4:], B)
+			case 0x28:
+				switch be.Uint32(c[2:]) {
+				case 16:
+					copy(b[1:], "BEA01")
+				case 256:
+					b[0] = 2
+					binary.LittleEndian.PutUint32(b[20:], 96)
+				case 96:
+					b[0] = 1
+					b[72] = id
+				case 767:
+					b[0] = 2
+				default:
+					t.Fatal("unexpected sector", be.Uint32(c[2:]))
+				}
+			default:
+				t.Fatal(c)
+			}
+			return nil
+		}}
+		probe := func() [32]byte {
+			s, e := d.Probe()
+			if e != nil || s.Writable() == nil {
+				t.Fatal(fallback, s, e)
+			}
+			return s.Key
+		}
+		original := probe()
+		if probe() != original {
+			t.Fatal("unstable UDF fingerprint")
+		}
+		id++
+		if probe() == original {
+			t.Fatal("same size different UDF volume accepted", fallback)
 		}
 	}
 }

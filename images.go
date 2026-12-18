@@ -19,7 +19,27 @@ func chooseImage() {
 	}
 }
 
-func loadImage(p string) (q *disc.Volume, f *os.File, e error) {
+// Undo snapshots share this reader. Remember the source as it was when
+// the directory was parsed, not as it looks when the user presses Save.
+type imageSource struct {
+	*os.File
+	info os.FileInfo
+}
+
+func (r *imageSource) Close() error { return r.File.Close() }
+
+func (r *imageSource) check() error {
+	st, err := r.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(st, r.info) || st.Size() != r.info.Size() || !st.ModTime().Equal(r.info.ModTime()) {
+		return fmt.Errorf("原镜像发生变化，请重新打开")
+	}
+	return nil
+}
+
+func loadImage(p string) (q *disc.Volume, f *imageSource, e error) {
 	info, err := os.Stat(p)
 	if err != nil {
 		return nil, nil, err
@@ -27,19 +47,24 @@ func loadImage(p string) (q *disc.Volume, f *os.File, e error) {
 	if !info.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("请选择普通镜像文件")
 	}
-	f, e = os.Open(p)
+	file, e := os.Open(p)
 	if e != nil {
 		return
 	}
-	st, e := f.Stat()
+	st, e := file.Stat()
 	if e == nil && (!st.Mode().IsRegular() || !os.SameFile(st, info)) {
 		e = fmt.Errorf("镜像文件已变化")
 	}
 	if e == nil {
+		f = &imageSource{file, st}
 		q, e = disc.Open(f, 0, int(st.Size()/disc.B))
+		if e == nil {
+			e = f.check()
+		}
 	}
 	if e != nil {
-		f.Close()
+		file.Close()
+		return nil, nil, e
 	}
 	return
 }
@@ -47,15 +72,15 @@ func loadImage(p string) (q *disc.Volume, f *os.File, e error) {
 // Build and reopen the entire replacement before touching the original.
 // The backup is created with exclusive access in the same directory.
 func appendImage(v *disc.Volume, p string) (backup string, err error) {
-	r, ok := v.R.(*os.File)
+	r, ok := v.R.(*imageSource)
 	if !ok || v.Format != "ISO" || v.Mixed {
 		return "", fmt.Errorf("仅支持普通 ISO 镜像原位追加")
 	}
-	st, e := r.Stat()
-	if e != nil {
+	st := r.info
+	if e := r.check(); e != nil {
 		return "", e
 	}
-	if e = v.CheckAppend(); e != nil {
+	if e := v.CheckAppend(); e != nil {
 		return "", e
 	}
 	if st.Size() != int64(v.End)*disc.B {
@@ -80,6 +105,9 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 		return "", fmt.Errorf("追加后的目录验证失败")
 	}
 	check := func() error {
+		if e := r.check(); e != nil {
+			return e
+		}
 		a, e := os.Lstat(p)
 		if e != nil {
 			return e
@@ -111,13 +139,28 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 	if e = check(); e != nil {
 		return backup, e
 	}
-	if e = r.Close(); e != nil {
+	// Windows requires closing the original before replacing it. Keep
+	// the synced backup open for the current view and every undo view,
+	// including if the replacement succeeds but reopening it fails.
+	old, e := os.Open(backup)
+	if e != nil {
+		return backup, e
+	}
+	info, e := old.Stat()
+	if e != nil {
+		old.Close()
+		return backup, e
+	}
+	if e = check(); e != nil {
+		old.Close()
+		return backup, e
+	}
+	e = r.Close()
+	r.File, r.info = old, info
+	if e != nil {
 		return backup, e
 	}
 	if e = os.Rename(tmp, p); e != nil {
-		if old, er := os.Open(backup); er == nil {
-			v.R = old
-		}
 		return backup, fmt.Errorf("未能替换镜像。备份 %s。%w", backup, e)
 	}
 	return backup, nil
@@ -126,14 +169,11 @@ func updateImage() {
 	p := imagePath
 	var backup string
 	var q *disc.Volume
-	var f *os.File
+	var f *imageSource
 	task("生成新会话、验证目录并备份原镜像…", func() error {
 		var e error
 		backup, e = appendImage(vol, p)
 		if e != nil {
-			if old, ok := vol.R.(*os.File); ok {
-				reader = old
-			}
 			return e
 		}
 		q, f, e = loadImage(p)

@@ -27,12 +27,16 @@ func (d *Drive) readonly(profile int, reason error) (s Status, e error) {
 	if _, e = d.ReadAt(b, 16*B); e != nil {
 		return s, e
 	}
-	s.Key = sha256.Sum256(append(b, []byte(fmt.Sprint(end))...))
+	hash := sha256.New()
+	hash.Write(b)
+	hash.Write([]byte(fmt.Sprint(end)))
+	d.sampleUDF(hash, 0, end, b)
+	copy(s.Key[:], hash.Sum(nil))
 	return s, nil
 }
 func (d *Drive) Diagnostics() string {
 	var report strings.Builder
-	fmt.Fprintf(&report, "DiscForge 0.5.0   %s/%s   %s\n", runtime.GOOS, runtime.GOARCH, d.Path)
+	fmt.Fprintf(&report, "DiscForge 1.0.0   %s/%s   %s\n", runtime.GOOS, runtime.GOARCH, d.Path)
 	b := make([]byte, 36)
 	if e := d.cmd([]byte{0x12, 0, 0, 0, 36, 0}, b, false); e == nil {
 		fmt.Fprintf(&report, "厂商 %s    型号 %s    固件 %s\n", b[8:16], b[16:32], b[32:36])

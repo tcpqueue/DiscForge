@@ -81,3 +81,30 @@ func TestVATRecordedBounds(t *testing.T) {
 		t.Fatal("read past recorded sectors")
 	}
 }
+
+type changeOnWrite func([]byte) (int, error)
+
+func (f changeOnWrite) Write(p []byte) (int, error) { return f(p) }
+
+func TestSourceChangesDuringStream(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(p, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := New("ISO", "test").Root.Add(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modified := false
+	err = n.Stream(nil, changeOnWrite(func(b []byte) (int, error) {
+		when := n.Time.Add(-time.Hour)
+		if e := os.Chtimes(p, when, when); e != nil {
+			t.Fatal(e)
+		}
+		modified = true
+		return len(b), nil
+	}))
+	if !modified || err == nil {
+		t.Fatal("accepted source changed during copy")
+	}
+}
