@@ -217,6 +217,14 @@ func TestInteropRecovery(t *testing.T) {
 				return
 			}
 			interopOK(t, e)
+			verify := func() (err error) {
+				defer caught(&err)
+				verifyTree(q.Root, q, q.R, q.Progress)
+				return nil
+			}
+			if verify() == nil {
+				t.Fatal("recovered directory accepted as a clean write")
+			}
 			if !q.Recovered() || q.Writable() || q.CheckAppend() == nil || q.Root.Find("keep") == nil {
 				t.Fatal("expected read-only recovery")
 			}

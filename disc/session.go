@@ -111,6 +111,9 @@ func (v *Volume) PrepareTrack(f *os.File, start, capacity, block int) (err error
 	return
 }
 func verifyTree(root *Node, reopened *Volume, r io.ReaderAt, report Progress) {
+	// Reading someone else's damaged media can use a backup. A newly
+	// prepared image must be independently readable from its primary copy.
+	need(!reopened.Recovered(), "新生成的 UDF 主目录校验失败，仅副本可读")
 	var total int64
 	root.Walk(func(n *Node) {
 		if n.digest != nil {

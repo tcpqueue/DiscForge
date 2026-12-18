@@ -38,6 +38,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 	count := int(st.Size() / B)
 	vatVol, e := OpenUDF(f, count)
 	check(e)
+	need(!vatVol.Recovered(), "临时 UDF 主目录校验失败，仅副本可读")
 	if rev >= 0x250 {
 		c.masterMetadata(f, vatVol.v.mapping)
 		check(f.Close())
