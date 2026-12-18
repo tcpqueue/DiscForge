@@ -457,6 +457,13 @@ func checkBDChoices(t *testing.T) {
 		if selectedRevision() != 0x250 || dirtyProject() || advancedBD {
 			t.Fatal("blank BD did not default to 2.50")
 		}
+		saved := prefs
+		prefs.seal, prefs.verify = true, false
+		seal, verify := effectiveOptions(s)
+		prefs = saved
+		if s.Random() && (seal || !verify || recordingFormat() != "UDF 2.50（随机写入）") || !s.Random() && (!seal || verify || recordingFormat() != "UDF 2.50 VAT") {
+			t.Fatal("wrong effective options or layout", recordingFormat())
+		}
 		for i, rev := range formatRevisions {
 			if rev == 0 {
 				continue

@@ -202,7 +202,14 @@ func configure() {
 		}
 		return b
 	}
-	a, b, c := option("封盘，之后不能再追加", prefs.seal), option("刻录后回读校验", prefs.verify), option("完成后弹出光盘", prefs.eject)
+	seal, verify := effectiveOptions(medium)
+	a, b, c := option("封盘，之后不能再追加", seal), option("刻录后回读校验", verify), option("完成后弹出光盘", prefs.eject)
+	if medium.Random() {
+		enable(a, false)
+		enable(b, false)
+		a.SetAttribute("TITLE", "当前盘片不支持封盘")
+		b.SetAttribute("TITLE", "刻录后回读校验（当前盘片必选）")
+	}
 	var advanced H
 	controls := []H{row(iup.Label("刻录速度"), iup.Fill(), rate), b, c, a}
 	if dev != "" && medium.BluRay() {
@@ -222,8 +229,10 @@ func configure() {
 		if n := rate.GetInt("VALUE"); n > 0 && n <= len(rates) {
 			prefs.rate = n - 1
 		}
-		prefs.seal = val(a) == "ON"
-		prefs.verify = val(b) == "ON"
+		if !medium.Random() {
+			prefs.seal = val(a) == "ON"
+			prefs.verify = val(b) == "ON"
+		}
 		prefs.eject = val(c) == "ON"
 		if advanced != 0 {
 			advancedBD = val(advanced) == "ON"
@@ -450,7 +459,7 @@ func updatePrimary() {
 			text = "转存新盘"
 		}
 	}
-	if mode == dataMode && dev != "" && pick() == dev && vol.Writable() && medium.Writable() == nil && projectRevision() > 0 && checkFormat(medium, projectRevision(), prefs.seal) != nil {
+	if formatIssue() != nil {
 		ready = false
 	}
 	if offlineSource != "" && mode != imagesMode {
@@ -545,10 +554,13 @@ func updateWorkspace(count, total, pending int) {
 	visible(bar, ui && mode == dataMode && (dev == "" || medium.Free > 0))
 	visible(usage, ui && (dev != "" || mode == dataMode))
 	note := ""
+	issue := formatIssue()
 	switch {
 	case !has:
 	case offlineSource != "":
 		note = "原光盘已断开，列表保留了未保存的修改。请重新连接光驱并放入原盘。"
+	case medium.Unformatted && medium.Profile == 0x2a:
+		note = "双层 DVD+RW 请先使用光驱厂商工具完成格式化。"
 	case medium.Unformatted:
 		note = "盘片尚未格式化，可在光驱工具中初始化。"
 	case vol.Partial:
@@ -559,12 +571,12 @@ func updateWorkspace(count, total, pending int) {
 		note = "合并视图或末次格式不明确，仅可导出或转存。"
 	case mode == dataMode && dev != "" && medium.Writable() != nil:
 		note = "此盘无法追加，可以转存到新盘。"
+	case issue != nil:
+		note = issue.Error()
 	case mode == dataMode && vol.HistoryTrack() > 0:
 		note = fmt.Sprintf("混合盘沿用第 %d 条轨道的 %s。早期文件可在光驱工具中查看。", vol.HistoryTrack(), vol.FormatName())
 	case mode == dataMode && dev != "" && !vol.Writable():
 		note = "当前文件系统仅可读取，请转存到新盘。"
-	case mode == dataMode && dev != "" && vol.Writable() && medium.Writable() == nil && projectRevision() > 0 && checkFormat(medium, projectRevision(), prefs.seal) != nil:
-		note = checkFormat(medium, projectRevision(), prefs.seal).Error()
 	case mode == dataMode && dev != "" && medium.NonStandardBD(projectRevision()):
 		note = "当前蓝光 UDF 版本可能无法在其他设备上读取。推荐使用 UDF 2.50。"
 	case mode == dataMode && dev != "" && medium.Random() && (vol.RandomWritable() || vol.End == 0 && selectedRevision() > 0):

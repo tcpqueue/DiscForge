@@ -144,7 +144,11 @@ func (s Status) String() string {
 	if s.Unformatted {
 		return p + " · 尚未格式化"
 	}
-	return fmt.Sprintf("%s · %s · %d 条已录轨道 · 剩余 %.1f MiB", p, []string{"空白", "可追加", "已封盘", "未知"}[s.State], len(s.Starts), float64(s.Free)/512)
+	state := []string{"空白", "可追加", "已封盘", "未知"}[s.State]
+	if s.Random() && s.State == 2 {
+		state = "仅可读取"
+	}
+	return fmt.Sprintf("%s · %s · %d 条已录轨道 · 剩余 %.1f MiB", p, state, len(s.Starts), float64(s.Free)/512)
 }
 func (s Status) Report() string {
 	var a []string

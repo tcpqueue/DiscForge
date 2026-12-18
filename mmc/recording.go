@@ -16,10 +16,20 @@ import (
 type Recording struct {
 	target   Status
 	stage    *os.File
+	staged   os.FileInfo
 	final    bool
 	revision int
 	plan     *disc.RandomUDF
 	digest   [32]byte
+}
+
+func (r *Recording) prepared() (*Recording, error) {
+	info, e := r.stage.Stat()
+	if e != nil {
+		return nil, e
+	}
+	r.staged = info
+	return r, nil
 }
 
 func (s Status) sameTarget(t Status) bool {
@@ -80,7 +90,10 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 	if v == nil || f == nil || !v.Writable() || v.Mixed || v.Partial || (s.State == 0) != (v.End == 0) {
 		return nil, fmt.Errorf("项目与目标盘不匹配或只读")
 	}
-	if s.State != 0 && (v.End > s.End || v.R == nil) {
+	if s.Random() && final {
+		return nil, fmt.Errorf("可随机写入介质不支持封盘")
+	}
+	if s.State != 0 && (v.End <= s.Start || v.End > s.End || v.R == nil) {
 		return nil, fmt.Errorf("原光盘范围异常")
 	}
 	info, e := f.Stat()
@@ -112,7 +125,7 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 				return nil, e
 			}
 			copy(r.digest[:], h.Sum(nil))
-			return r, nil
+			return r.prepared()
 		}
 		if v.RandomWritable() {
 			return nil, fmt.Errorf("不能将可擦写目录作为顺序会话")
@@ -123,12 +136,21 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 	if e := v.PrepareTrack(f, s.Next, s.Next+s.Free, s.block()); e != nil {
 		return nil, e
 	}
-	return r, nil
+	return r.prepared()
 }
 
 func (d *Drive) WriteRecording(r *Recording, speed int, verify bool, status func(string)) error {
 	if !d.write || r == nil || r.stage == nil {
 		return fmt.Errorf("需要独占光驱和完整写入计划")
+	}
+	// Refuse truncated, extended or modified temporary tracks before the first
+	// write, including sequential media where a partial write is irreversible.
+	info, e := r.stage.Stat()
+	if e != nil {
+		return e
+	}
+	if r.staged == nil || info.Size() != r.staged.Size() || !info.ModTime().Equal(r.staged.ModTime()) {
+		return fmt.Errorf("刻录临时文件已改变，请重新生成")
 	}
 	if status == nil {
 		status = func(string) {}
@@ -136,7 +158,7 @@ func (d *Drive) WriteRecording(r *Recording, speed int, verify bool, status func
 	if r.plan != nil {
 		return d.writeRandomUDF(r, speed, status)
 	}
-	if r.revision != 0 && r.target.Profile == 0x41 {
+	if r.target.Profile == 0x41 {
 		// GET CONFIGURATION with RT=one, feature 0038 (BD pseudo-overwrite).
 		b, e := d.get(0x46, 2, 0x38<<16, 12)
 		if e != nil || be.Uint16(b[6:]) != 0x41 || !(be.Uint32(b) == 4 || be.Uint32(b) >= 8 && be.Uint16(b[8:]) == 0x38 && b[10]&1 == 0) {

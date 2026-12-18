@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestUDFRecordingGuards(t *testing.T) {
@@ -224,6 +225,45 @@ func TestUDFLargeGeometry(t *testing.T) {
 				t.Fatal("wrapped high-LBA extent")
 			}
 		})
+	}
+}
+
+func TestUDFPreflight(t *testing.T) {
+	dir := t.TempDir()
+	for _, profile := range []byte{9, 0x1b, 0x1a, 0x41, 0x43} {
+		for _, rev := range []int{0, 0x250} {
+			d, m := makeTestMedium(profile)
+			s, e := d.Probe()
+			mustRecord(t, e)
+			v := newTestVolume(t, rev)
+			putTestFile(t, v, dir, "file", "before")
+			f, e := os.CreateTemp(dir, "track")
+			mustRecord(t, e)
+			if s.Random() {
+				if _, e := s.PrepareRecording(v, f, true); e == nil {
+					t.Fatal("random sealing allowed")
+				}
+			}
+			r, e := s.PrepareRecording(v, f, false)
+			mustRecord(t, e)
+			if profile == 0x41 {
+				m.low = true
+				if d.WriteRecording(r, 0, false, nil) == nil || m.writes != 0 {
+					t.Fatal("BD-R LOW accepted")
+				}
+				m.low = false
+			}
+			then := time.Unix(1234567800, 0)
+			mustRecord(t, os.Chtimes(f.Name(), then, then))
+			if d.WriteRecording(r, 0, false, nil) == nil || m.writes != 0 {
+				t.Fatal("changed temporary file allowed")
+			}
+			mustRecord(t, f.Truncate(r.staged.Size()-32*B))
+			if d.WriteRecording(r, 0, true, nil) == nil || m.writes != 0 {
+				t.Fatal("truncated track allowed")
+			}
+			mustRecord(t, f.Close())
+		}
 	}
 }
 

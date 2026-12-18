@@ -40,6 +40,7 @@ func disconnectDrive(p string) {
 }
 
 func finishDisconnect(p string) {
+	advancedBD = false
 	reader = nil
 	previousFailed = ""
 	if medium.State == 0 && vol.End == 0 && vol.R == nil {

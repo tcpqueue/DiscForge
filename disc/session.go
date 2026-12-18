@@ -241,13 +241,14 @@ func (v *Volume) CheckAppend() (err error) {
 	if v.Mixed || v.Partial {
 		return fmt.Errorf("合并或部分目录不能原盘追加")
 	}
-	starts := []int{0, v.Start}
-	if v.historyTrack > 0 {
-		starts = []int{v.Start}
+	starts := []int{v.Start}
+	if v.historyTrack == 0 && v.Start != 0 {
+		starts = append(starts, 0)
 	}
 	for _, start := range starts {
-		for i := 16; i < 32; i++ {
-			id := string(read(v.R, start+i, B)[1:6])
+		signatures := read(v.R, start+16, 16*B)
+		for i := 0; i < len(signatures); i += B {
+			id := string(signatures[i+1 : i+6])
 			if v.Format == "ISO" && (id == "NSR02" || id == "NSR03") {
 				return fmt.Errorf("检测到 UDF，拒绝写入 ISO 会话")
 			}

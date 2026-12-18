@@ -20,6 +20,28 @@ func checkFormat(s mmc.Status, rev int, final bool) error {
 	}
 	return nil
 }
+func effectiveOptions(s mmc.Status) (seal, verify bool) {
+	if s.Random() {
+		return false, true
+	}
+	return prefs.seal, prefs.verify
+}
+
+func recordingFormat() string {
+	if medium.Random() && vol.Format == "UDF" {
+		return disc.RevisionName(vol.UDFRevision()) + "（随机写入）"
+	}
+	return vol.FormatName()
+}
+
+func formatIssue() error {
+	if mode != dataMode || dev == "" || pick() != dev || !vol.Writable() || medium.Writable() != nil || projectRevision() <= 0 {
+		return nil
+	}
+	seal, _ := effectiveOptions(medium)
+	return checkFormat(medium, projectRevision(), seal)
+}
+
 func projectRevision() int {
 	if vol.End > 0 {
 		return vol.UDFRevision()
