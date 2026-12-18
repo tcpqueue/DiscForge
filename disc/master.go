@@ -1,0 +1,126 @@
+package disc
+
+import (
+	"io"
+	"os"
+)
+
+// MasterUDF creates a closed physical-partition image suitable for read-only
+// virtual DVD drives. It is never used for appendable media.
+func (v *Volume) MasterUDF(path string) (err error) {
+	defer caught(&err)
+	need(v.Format == "UDF", "请选择 UDF")
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0644)
+	check(e)
+	ok := false
+	defer func() {
+		f.Close()
+		if !ok {
+			os.Remove(path)
+		}
+	}()
+	c := v.Clone()
+	c.v = nil
+	c.End = 0
+	c.Root.Walk(func(n *Node) {
+		if !n.Dir && n.Source == "" {
+			n.repack = true
+		}
+	})
+	check(c.Build(f, 0, 2295104))
+	st, e := f.Stat()
+	check(e)
+	count := int(st.Size() / B)
+	vatVol, e := OpenUDF(f, count)
+	check(e)
+	m := vatVol.v.mapping
+	write := func(pos int, b []byte) { _, e := f.WriteAt(b, int64(pos)*B); check(e) }
+	patch := func(pos int, size int, id int, edit func([]byte)) {
+		q := read(f, pos, B)
+		edit(q)
+		tag(q[:size], id, pos)
+		write(pos, q)
+	}
+	last := 0
+	nf, nd := 0, 0
+	for id, loc := range m {
+		if id == 0 {
+			continue
+		}
+		if loc > last {
+			last = loc
+		}
+		q := read(f, 272+loc, B)
+		need(good(q) && h(q, 0) == 266, "无效文件项")
+		parent := u(q, 28)
+		w(q, 28, m[parent])
+		s(q, 32, 0)
+		if q[27] == 4 {
+			nd++
+			size := u(q, 56)
+			buf := q[216 : 216+minsize(size, B-216)]
+			at := loc
+			outside := h(q, 34) != 3
+			if outside {
+				at = u(q, 220)
+				buf = read(f, at+272, size)
+			}
+			for p := 0; p < size; {
+				fid := buf[p:]
+				n := h(fid, 10) + 16
+				need(good(fid) && h(fid, 0) == 257, "目录校验失败")
+				w(fid, 24, m[u(fid, 24)])
+				s(fid, 28, 0)
+				tag(fid[:n], 257, at+p/B)
+				p += n
+			}
+			if outside {
+				write(at+272, buf)
+			}
+		} else {
+			nf++
+		}
+		tag(q[:16+h(q, 10)], 266, loc)
+		write(loc+272, q)
+	}
+	end := (272 + last + 1 + 257 + 15) &^ 15
+	check(f.Truncate(int64(273+last) * B))
+	check(f.Truncate(int64(end) * B))
+	for _, start := range []int{96, 240} {
+		patch(start+1, 446, 6, func(b []byte) { s(b, 256, 0); w(b, 264, 6); w(b, 268, 1); copy(b[446:], make([]byte, B-446)) })
+		patch(start+2, 512, 5, func(b []byte) { w(b, 184, 1); w(b, 192, last+1) })
+	}
+	q := read(f, 272, B)
+	w(q, 404, m[1])
+	s(q, 408, 0)
+	tag(q[:512], 256, 0)
+	write(272, q)
+	patch(128, 134, 9, func(b []byte) {
+		w(b, 28, 1)
+		w(b, 40, 17+nd+nf)
+		w(b, 72, 1)
+		w(b, 80, 0)
+		w(b, 84, last+1)
+		copy(b[88:], b[96:])
+		w(b, 120, nf)
+		w(b, 124, nd)
+	})
+	for _, p := range []int{end - 257, end - 1} {
+		anchor := read(f, 256, B)
+		tag(anchor[:512], 2, p)
+		write(p, anchor)
+	}
+	check(f.Sync())
+	qv, e := OpenUDF(f, end)
+	check(e)
+	verifyTree(c.Root, qv.Root, io.ReaderAt(f))
+	check(f.Close())
+	ok = true
+	return
+}
+func minsize(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
