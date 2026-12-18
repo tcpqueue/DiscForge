@@ -57,7 +57,7 @@
 
 ## 构建和自检
 
-源码包含 Go 程序、IUP 绑定及原生源码、图标、测试和打包脚本，许可见 LICENSE 和 NOTICE。IUP-Go 基于 v0.32.0，调整了 Go 版本声明、Windows 日期控件编译条件、拖放绑定、CF_HDROP 映射、GTK 文件选择框和 Windows DPI 消息处理。
+源码包含 Go 程序、IUP 绑定及原生源码、图标、测试和打包脚本，许可见 LICENSE 和 NOTICE。IUP-Go 基于 v0.32.0，调整了 Go 版本声明、Windows 日期控件编译条件、拖放绑定、CF_HDROP 映射、GTK 文件选择框、GTK 3.18 按钮样式及 Windows DPI 消息处理。
 
 - 发布构建使用 Go 1.27.5。运行 make test 测试纯 Go 核心。LARGE=1 启用 4 GiB 以上的流式测试，临时空间需约 5 GiB。第三方 VAT 样本测试使用 lab/base.img，可用 mkudffs 2.3 的 --media-type=dvdr --udfrev=2.01 --new-file lab/base.img 65536 生成。
 - Linux 构建需 GCC、pkg-config 和 GTK 3 开发包，运行 make linux。在 dist 下备齐 discforge-amd64 和 discforge-arm64 后运行 bash packaging/package.sh。交叉编译 Windows 需 x64 MinGW-w64 和 make windows。源码已带资源对象。旧版 Windows 的构建方式、补丁来源和限制见 [WINDOWS-LEGACY.md](WINDOWS-LEGACY.md)。
