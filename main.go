@@ -170,6 +170,21 @@ func setDrives(a []string) {
 		fitForm()
 	}
 }
+
+// Shared by manual refresh and automatic device discovery. Prefer the
+// existing drive. A sole newly connected drive can take over an unbound
+// project, never edits tied to another medium.
+func updateDriveChoices(paths []string) {
+	initial := len(known) == 0
+	setDrives(paths)
+	if len(paths) == 0 || pick() != "" {
+		return
+	}
+	if (len(paths) == 1 && canAttachDisc()) || (initial && !dirtyProject()) {
+		drive.SetAttribute("VALUE", 1)
+	}
+}
+
 func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 	if reader != nil {
 		reader.Close()
@@ -266,11 +281,11 @@ func ensureSource() error {
 	return nil
 }
 
-// Only an unbound, local data project can follow the first disc inserted.
-// Edits to a recorded disc must stay with its reader, even after ejection.
+// A title edit, a format choice or an empty undoable project is still local.
+// Edits backed by another disc or image must stay with their original reader.
 func canAttachDisc() bool {
-	return mode == dataMode && imagePath == "" && vol.End == 0 && vol.R == nil &&
-		!vol.Mixed && !vol.Partial && medium.State == 0 && len(vol.Root.Kids) > 0
+	return mode != imagesMode && imagePath == "" && vol.End == 0 && vol.R == nil &&
+		!vol.Mixed && !vol.Partial && medium.State == 0
 }
 
 func readDrive() {
@@ -291,6 +306,7 @@ func readDrive() {
 func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
 	attach := canAttachDisc()
 	var q, original *disc.Volume
+	var notReady bool
 	var renamed int
 	task("正在读取介质和轨道…", func() error {
 		var e error
@@ -301,7 +317,13 @@ func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
 			}
 			m, e = d.Probe()
 			if e != nil {
+				// A refresh just after tray closure can beat spin-up. Keep
+				// the UI responsive and the scanner armed until it is ready.
+				notReady = attach && d.Ready() != nil
 				d.Close()
+				if notReady {
+					return nil
+				}
 				return e
 			}
 		}
@@ -314,7 +336,7 @@ func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
 				d.Close()
 				return fmt.Errorf("%s\n%v\n请使用光驱工具检查诊断结果、读取挂载目录或修复未关闭会话。", m.Report(), e)
 			}
-			if attach {
+			if attach && len(vol.Root.Kids) > 0 {
 				original = q
 				q, renamed, e = original.WithPending(vol)
 				if e != nil {
@@ -325,12 +347,17 @@ func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
 		}
 		return nil
 	}, func() {
+		if notReady {
+			waitForDisc(p)
+			return
+		}
 		acceptDisc(p, d, m, q, original, renamed, attach)
 	})
 }
 
 func acceptDisc(p string, r io.Closer, m mmc.Status, q, original *disc.Volume, renamed int, attach bool) {
-	nextPoll = time.Now().Add(4 * time.Second)
+	previousFailed = ""
+	nextPoll = time.Now().Add(discPollInterval)
 	name := p + "   " + m.String()
 	if attach && m.State == 0 {
 		// No directory to merge. Preserve all choices and undo history.
@@ -343,18 +370,18 @@ func acceptDisc(p string, r io.Closer, m mmc.Status, q, original *disc.Volume, r
 	}
 	custom := val(label)
 	keepLabel := attach && custom != baselineLabel
-	if !attach && m.State != 0 && (m.Writable() != nil || !q.Writable()) {
+	if original == nil && !keepLabel && m.State != 0 && (m.Writable() != nil || !q.Writable()) {
 		mode = copyMode
 	} else if mode == imagesMode {
 		mode = dataMode
 	}
 	replace(q, r, p, name, m)
+	if keepLabel {
+		label.SetAttribute("VALUE", custom)
+	}
 	notify(m.Report())
 	if original != nil {
 		remember(snapshot{v: original})
-		if keepLabel {
-			label.SetAttribute("VALUE", custom)
-		}
 		text := "已读取光盘，保留待刻录文件。"
 		if renamed > 0 {
 			text += fmt.Sprintf("已为 %d 个同名项添加序号。", renamed)

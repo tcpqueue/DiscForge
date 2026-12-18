@@ -33,6 +33,7 @@ func TestWindowDPI(t *testing.T) {
 	win.SetAttribute("TITLE", name)
 	iup.ShowXY(win, iup.CENTER, iup.CENTER)
 	defer win.Destroy()
+	checkFirstInsert(t)
 	u := syscall.NewLazyDLL("user32.dll")
 	titlePtr, _ := syscall.UTF16PtrFromString(name)
 	hwnd, _, _ := u.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(titlePtr)))
@@ -40,6 +41,7 @@ func TestWindowDPI(t *testing.T) {
 		t.Fatal("no window")
 	}
 	send := u.NewProc("SendMessageW")
+	checkMediaWakeup(t, hwnd, send)
 	for i := 0; i < 32; i++ {
 		if e := vol.Root.Folder(fmt.Sprintf("目录%02d", i)); e != nil {
 			t.Fatal(e)
@@ -248,4 +250,107 @@ func TestWindowDPI(t *testing.T) {
 		}
 		replace(blank(), nil, "", "", mmc.Status{})
 	}
+}
+
+// Exercise the real native form before any explicit project reset.
+func checkFirstInsert(t *testing.T) {
+	t.Helper()
+	defer func() {
+		watching = false
+		mode = dataMode
+		replace(blank(), nil, "", "", mmc.Status{})
+		setDrives(nil)
+	}()
+	for i, name := range []string{"startup", "refresh from image target", "label", "format", "removed last file", "copy tab with files", "refresh after new project"} {
+		if i != 0 {
+			mode = dataMode
+			replace(blank(), nil, "", "", mmc.Status{})
+			setDrives(nil)
+		}
+		setDrives([]string{"test-drive"})
+		drive.SetAttribute("VALUE", 1)
+		switch name {
+		case "refresh from image target":
+			drive.SetAttribute("VALUE", 2)
+		case "label":
+			label.SetAttribute("VALUE", "自定名称")
+		case "format":
+			format.SetAttribute("VALUE", 4)
+		case "removed last file", "copy tab with files":
+			before := snapshotNow()
+			if err := vol.Root.Folder("待写目录"); err != nil {
+				t.Fatal(err)
+			}
+			remember(before)
+			refresh()
+			if name == "removed last file" {
+				selectAll()
+				editSelection(false)
+				if dirtyProject() {
+					t.Fatal("empty local project marked dirty")
+				}
+			} else {
+				changeMode(copyMode)
+			}
+		case "refresh after new project":
+			newProject()
+			if !watching || pick() != "test-drive" {
+				t.Fatal("new project stopped waiting on empty drive")
+			}
+		}
+		reads := 0
+		refreshDriveList([]string{"test-drive"}, func() { reads++ })
+		if !canAttachDisc() {
+			t.Errorf("%s: automatic insertion blocked", name)
+		}
+		if reads != 1 || pick() != "test-drive" {
+			t.Errorf("%s: refresh skipped, dirty=%t entries=%d source=%q picked=%q", name, dirtyProject(), len(rows), dev, pick())
+		} else {
+			t.Logf("first insertion %s OK", name)
+		}
+	}
+}
+
+func checkMediaWakeup(t *testing.T, hwnd uintptr, send *syscall.LazyProc) {
+	t.Helper()
+	now := time.Now()
+	watching = true
+	nextPoll = now.Add(discPollInterval)
+	defer func() { watching = false; nextPoll = time.Time{}; polling = false; busy = false; mode = dataMode }()
+	win.SetAttribute("DF_MEDIA_PENDING", 0)
+	if scanDue(now) {
+		t.Fatal("timer fired too early")
+	}
+	for _, event := range []uintptr{0x8000, 0x8004, 7} { // arrival, removal, device list change
+		polling = true
+		send.Call(hwnd, 0x219, event, 0) // WM_DEVICECHANGE is only a wakeup
+		send.Call(hwnd, 0x219, event, 0)
+		if scanDue(now) {
+			t.Fatal("overlapping poll")
+		}
+		polling = false
+		busy = true
+		if scanDue(now) {
+			t.Fatal("scan during write")
+		}
+		busy = false
+		modalDepth++
+		duringDialog := scanDue(now)
+		modalDepth--
+		if duringDialog {
+			t.Fatal("scan while a modal dialog is open")
+		}
+		mode = imagesMode
+		if scanDue(now) {
+			t.Fatal("scan while editing image")
+		}
+		mode = dataMode
+		if !scanDue(now) || scanDue(now) {
+			t.Fatal("missed or duplicate device notification", event)
+		}
+	}
+	if !scanDue(nextPoll) {
+		t.Fatal("fallback timer disabled")
+	}
+	t.Log("native media notifications, busy guard, image mode and timer fallback OK")
 }

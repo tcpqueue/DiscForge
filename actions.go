@@ -315,13 +315,40 @@ func savedImage(p string) {
 	}
 }
 
+const (
+	discPollInterval   = 4 * time.Second
+	emptyDriveInterval = 1500 * time.Millisecond
+)
+
 var nextPoll time.Time
 var polling bool
 var previousFailed string
 var scannedDrives bool
 
+// Consume a coalesced device notification only when the worker can run.
+// When the drive is still spinning up, polling will keep trying even if
+// another notification never arrives.
+func scanDue(now time.Time) bool {
+	if busy || polling || !watching || mode == imagesMode || modalDepth != 0 {
+		return false
+	}
+	if runtime.GOOS == "windows" && win.GetInt("DF_MEDIA_PENDING") != 0 {
+		win.SetAttribute("DF_MEDIA_PENDING", 0)
+		return true
+	}
+	return !now.Before(nextPoll)
+}
+
+func waitForDisc(p string) {
+	nextPoll = time.Now().Add(emptyDriveInterval)
+	if previousFailed != p {
+		notify("等待光盘就绪，放入后将自动读取。若未读出，请刷新检查光驱权限。")
+		previousFailed = p
+	}
+}
+
 func poll() {
-	if busy || polling || !watching || mode == imagesMode || time.Now().Before(nextPoll) {
+	if !scanDue(time.Now()) {
 		return
 	}
 	p := pick()
@@ -329,7 +356,6 @@ func poll() {
 	old := dev
 	key := medium.Key
 	polling = true
-	nextPoll = time.Now().Add(4 * time.Second)
 	go func() {
 		a := mmc.Drives()
 		var s mmc.Status
@@ -352,19 +378,17 @@ func poll() {
 				}
 			}()
 			polling = false
-			nextPoll = time.Now().Add(4 * time.Second)
 			if busy || taskID != id || mode == imagesMode || !watching || p != pick() || old != dev || key != medium.Key {
 				return
 			}
+			nextPoll = time.Now().Add(discPollInterval)
 			if !scannedDrives && len(a) == 0 {
 				notify("未检测到光驱，可创建或打开镜像。")
 			}
 			scannedDrives = true
 			if strings.Join(a, "|") != strings.Join(known, "|") {
-				initial := len(known) == 0 && (!dirtyProject() || len(a) == 1 && canAttachDisc())
-				setDrives(a)
-				if initial && len(a) > 0 {
-					drive.SetAttribute("VALUE", 1)
+				updateDriveChoices(a)
+				if pick() != "" && p != pick() {
 					notify("正在检测光盘…")
 				}
 				updatePrimary()
@@ -375,10 +399,7 @@ func poll() {
 				return
 			}
 			if err != nil {
-				if previousFailed != p {
-					notify("未就绪或无访问权限，放入光盘后将自动检测。可点击读取光盘。")
-					previousFailed = p
-				}
+				waitForDisc(p)
 				if !dirtyProject() && dev == p {
 					replace(blank(), nil, "", "等待光盘", mmc.Status{})
 				}
@@ -388,9 +409,9 @@ func poll() {
 				return
 			}
 			if dirtyProject() && !canAttachDisc() {
-				if previousFailed != fmt.Sprint(s.Key) {
+				if blocked := fmt.Sprint("protected ", s.Key); previousFailed != blocked {
 					notify("检测到光盘，已保留待写入的修改。")
-					previousFailed = fmt.Sprint(s.Key)
+					previousFailed = blocked
 				}
 				return
 			}

@@ -70,7 +70,7 @@ func changeMode(i int) {
 		return
 	}
 	mode = i
-	if mode == copyMode && len(vol.Root.Kids) == 0 && !dirtyProject() && pick() == "" && len(known) > 0 {
+	if mode == copyMode && len(vol.Root.Kids) == 0 && canAttachDisc() && pick() == "" && len(known) > 0 {
 		drive.SetAttribute("VALUE", 1)
 		watching = true
 		previousFailed = ""
@@ -242,12 +242,8 @@ func refreshMedia() {
 }
 
 func refreshDriveList(paths []string, read func()) {
-	initial := len(known) == 0
-	setDrives(paths)
+	updateDriveChoices(paths)
 	previousFailed = ""
-	if initial && len(paths) > 0 && (!dirtyProject() || len(paths) == 1 && canAttachDisc()) {
-		drive.SetAttribute("VALUE", 1)
-	}
 	switch {
 	case pick() == "":
 		notify("光驱列表已刷新，请选择目标光驱。")
@@ -358,7 +354,7 @@ func buildUI() {
 	sidePanel = sidebarUI()
 	content := scaled(iup.Vbox(header, toolsRow, files, capacityRow, hint, activity, bottomLine, bottomPanel), "MARGIN=24x20,GAP=10")
 	body = scaled(iup.Hbox(sidePanel, tint(content, white)), "GAP=0,MARGIN=0x0")
-	win = iup.Dialog(body).SetAttributes(windowSize()).SetAttribute("SHRINK", "YES").SetAttribute("DF_AUTODPI", "YES").SetAttribute("TITLE", title).SetAttribute("ICON", "df-logo")
+	win = iup.Dialog(body).SetAttributes(windowSize()).SetAttribute("SHRINK", "YES").SetAttribute("DF_AUTODPI", "YES").SetAttribute("DF_WATCHMEDIA", "YES").SetAttribute("TITLE", title).SetAttribute("ICON", "df-logo")
 	iup.SetHandle("main", win)
 	win.SetCallback("SHOW_CB", iup.ShowFunc(func(_ H, state int) int {
 		if state == iup.SHOW {

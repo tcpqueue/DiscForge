@@ -63,8 +63,13 @@ func blank() *disc.Volume { return disc.New("ISO", today()) }
 func newProject() {
 	if resetOK() {
 		mode = dataMode
-		watching = false
-		drive.SetAttribute("VALUE", len(known)+1)
+		// Keep waiting for a disc in an empty drive. Detach from a loaded
+		// source so creating a new project cannot immediately reopen it.
+		watching = dev == "" && pick() != "" && canAttachDisc()
+		if !watching {
+			drive.SetAttribute("VALUE", len(known)+1)
+		}
+		previousFailed = ""
 		replace(blank(), nil, "", "新建项目", mmc.Status{})
 	}
 }
@@ -204,6 +209,9 @@ func editSelection(hide bool) {
 	}
 	if modified {
 		remember(prior)
+		if canAttachDisc() && len(vol.Root.Kids) == 0 {
+			changed = false
+		}
 		refresh()
 	} else {
 		notify("选中项已经在盘上。需要从新目录移除时请选择“隐藏”。")

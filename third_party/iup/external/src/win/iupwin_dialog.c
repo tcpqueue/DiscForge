@@ -5,6 +5,7 @@
  */
 #include <windows.h>
 #include <commdlg.h>
+#include <dbt.h>
 #undef NTDDI_VERSION 
 #define NTDDI_VERSION NTDDI_VISTA
 #include <uxtheme.h>
@@ -984,6 +985,13 @@ static int winDialogBaseProc(Ihandle* ih, UINT msg, WPARAM wp, LPARAM lp, LRESUL
       DpiForWindowFn dpi = (DpiForWindowFn)GetProcAddress(GetModuleHandle(TEXT("user32.dll")), "GetDpiForWindow");
       if (dpi) iupAttribSetInt(ih,"DF_WINDOWDPI",(int)dpi(ih->handle));
     }
+    break;
+  case WM_DEVICECHANGE:
+    /* Only a wake-up hint. Do not open a device or trust a path/pointer
+       from the message. The background scanner enumerates optical drives. */
+    if ((wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE ||
+         wp == DBT_DEVNODES_CHANGED) && iupAttribGet(ih, "DF_WATCHMEDIA"))
+      iupAttribSetInt(ih, "DF_MEDIA_PENDING", 1);
     break;
   case WM_DPICHANGED:
     {

@@ -3,7 +3,7 @@
 package iup
 
 /*
-// Forward monitor changes to the native DiscForge layout.
+// Forward monitor and device changes to the DiscForge UI timer.
 #include "external/src/win/iupwin_dialog.c"
 */
 import "C"
