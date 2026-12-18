@@ -34,6 +34,7 @@ func TestWindowDPI(t *testing.T) {
 	iup.ShowXY(win, iup.CENTER, iup.CENTER)
 	defer win.Destroy()
 	checkFirstInsert(t)
+	checkDriveRemoval(t)
 	u := syscall.NewLazyDLL("user32.dll")
 	titlePtr, _ := syscall.UTF16PtrFromString(name)
 	hwnd, _, _ := u.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(titlePtr)))
@@ -353,4 +354,70 @@ func checkMediaWakeup(t *testing.T, hwnd uintptr, send *syscall.LazyProc) {
 		t.Fatal("fallback timer disabled")
 	}
 	t.Log("native media notifications, busy guard, image mode and timer fallback OK")
+}
+
+// Use ordinary temporary files to observe handle lifetimes. No device I/O.
+func checkDriveRemoval(t *testing.T) {
+	t.Helper()
+	defer func() { replace(blank(), nil, "", "", mmc.Status{}); setDrives(nil); previousFailed = "" }()
+	fake := func(path string) *mmc.Drive {
+		f, err := os.CreateTemp(t.TempDir(), "disc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return &mmc.Drive{File: f, Path: path}
+	}
+	for _, edited := range []bool{false, true} {
+		old := fake("drive-a")
+		m := mmc.Status{State: 1, Profile: 0x1b, End: 320, Key: [32]byte{1}}
+		q := blank()
+		q.R, q.End = old, m.End
+		if err := q.Root.Folder("盘内目录"); err != nil {
+			t.Fatal(err)
+		}
+		setDrives([]string{old.Path})
+		drive.SetAttribute("VALUE", 1)
+		replace(q, old, old.Path, "测试光盘", m)
+		if edited {
+			before := snapshotNow()
+			if err := vol.Root.Folder("待写目录"); err != nil {
+				t.Fatal(err)
+			}
+			remember(before)
+			refresh()
+		}
+		refreshDriveList(nil, func() { t.Fatal("read missing drive") })
+		if _, err := old.File.Stat(); err == nil || reader != nil {
+			t.Fatal("old drive still open")
+		}
+		if !edited {
+			if dev != "" || len(entries) != 0 || offlineSource != "" {
+				t.Fatal("stale directory")
+			}
+			continue
+		}
+		if ensureSource() == nil || len(entries) != 2 || !dirtyProject() {
+			t.Fatal("offline state lost")
+		}
+		other := fake("drive-b")
+		wrong := m
+		wrong.Key[1] = 1
+		if reconnectDrive(other.Path, other, wrong) == nil || reader != nil {
+			t.Fatal("accepted a different disc")
+		}
+		other.Close()
+		back := fake("drive-b")
+		if err := reconnectDrive(back.Path, back, m); err != nil {
+			t.Fatal(err)
+		}
+		if vol.R != back || dev != back.Path || len(entries) != 2 {
+			t.Fatal("did not restore original disc")
+		}
+		undoEdit()
+		if vol.R != back || len(entries) != 1 {
+			t.Fatal("undo restored stale reader")
+		}
+	}
+	t.Log("device loss closes handle, protects edits and rebinds undo only for original disc")
 }

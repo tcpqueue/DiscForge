@@ -176,8 +176,18 @@ func setDrives(a []string) {
 // project, never edits tied to another medium.
 func updateDriveChoices(paths []string) {
 	initial := len(known) == 0
+	releaseMissingDrive(paths)
 	setDrives(paths)
 	if len(paths) == 0 || pick() != "" {
+		return
+	}
+	if offlineSource != "" {
+		for i, path := range paths {
+			if path == offlineSource || len(paths) == 1 {
+				drive.SetAttribute("VALUE", i+1)
+				return
+			}
+		}
 		return
 	}
 	if (len(paths) == 1 && canAttachDisc()) || (initial && !dirtyProject()) {
@@ -190,6 +200,7 @@ func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 		reader.Close()
 	}
 	historyEdits = nil
+	offlineSource = ""
 	imagePath = ""
 	vol = q
 	reader = r
@@ -269,6 +280,9 @@ func readViews(d *mmc.Drive, s mmc.Status) (*disc.Volume, error) {
 	return disc.ReadDirectory(d, s.Starts, s.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) }, project)
 }
 func ensureSource() error {
+	if offlineSource != "" {
+		return fmt.Errorf("原光盘已断开，请重新连接光驱并放入原盘。")
+	}
 	if d, ok := vol.R.(*mmc.Drive); ok {
 		s, e := d.Probe()
 		if e != nil {
@@ -294,7 +308,7 @@ func readDrive() {
 		message("没有检测到光驱。请连接设备后刷新。")
 		return
 	}
-	if !canAttachDisc() && !resetOK() {
+	if offlineSource == "" && !canAttachDisc() && !resetOK() {
 		return
 	}
 	watching = true
@@ -305,6 +319,7 @@ func readDrive() {
 // Manual reads and pre-write checks always obtain a fresh status.
 func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
 	attach := canAttachDisc()
+	reconnect := offlineSource != ""
 	var q, original *disc.Volume
 	var notReady bool
 	var renamed int
@@ -319,13 +334,16 @@ func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
 			if e != nil {
 				// A refresh just after tray closure can beat spin-up. Keep
 				// the UI responsive and the scanner armed until it is ready.
-				notReady = attach && d.Ready() != nil
+				notReady = (attach || reconnect) && d.Ready() != nil
 				d.Close()
 				if notReady {
 					return nil
 				}
 				return e
 			}
+		}
+		if reconnect {
+			return nil
 		}
 		post("正在读取光盘目录…")
 		if m.State == 0 {
@@ -349,6 +367,13 @@ func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
 	}, func() {
 		if notReady {
 			waitForDisc(p)
+			return
+		}
+		if reconnect {
+			if e := reconnectDrive(p, d, m); e != nil {
+				d.Close()
+				notify(e.Error())
+			}
 			return
 		}
 		acceptDisc(p, d, m, q, original, renamed, attach)
@@ -402,6 +427,10 @@ func syncInput() {
 	}
 }
 func save() {
+	if offlineSource != "" {
+		message("请先重新连接原光盘。")
+		return
+	}
 	syncInput()
 	if !checkChanges() {
 		return
@@ -500,14 +529,14 @@ func recoverNames() {
 	var preview []string
 	count := 0
 	task("按文件扇区和长度匹配历史名称…", func() error {
+		if e := ensureSource(); e != nil {
+			return e
+		}
 		var old []*disc.Volume
 		for _, l := range medium.Starts[:len(medium.Starts)-1] {
 			if q, e := disc.OpenISO(vol.R, l); e == nil {
 				old = append(old, q)
 			}
-		}
-		if e := ensureSource(); e != nil {
-			return e
 		}
 		names := map[*disc.Node]string{}
 		vol.Root.Walk(func(n *disc.Node) { names[n] = n.Name })
@@ -530,6 +559,10 @@ func recoverNames() {
 	})
 }
 func burn() {
+	if offlineSource != "" {
+		message("请先重新连接原光盘。")
+		return
+	}
 	syncInput()
 	if !checkChanges() {
 		return

@@ -245,9 +245,11 @@ func refreshDriveList(paths []string, read func()) {
 	updateDriveChoices(paths)
 	previousFailed = ""
 	switch {
+	case len(paths) == 0:
+		notify("未检测到光驱，请检查连接。")
 	case pick() == "":
 		notify("光驱列表已刷新，请选择目标光驱。")
-	case dirtyProject() && !canAttachDisc():
+	case offlineSource == "" && dirtyProject() && !canAttachDisc():
 		notify("已保留当前目录和待写入的修改。换盘前请先保存项目。")
 	default:
 		read()
@@ -382,7 +384,7 @@ func buildUI() {
 		if pick() == "" {
 			watching = false
 			// Changing the output must not discard the loaded source.
-		} else if !dirtyProject() || canAttachDisc() {
+		} else if offlineSource != "" || !dirtyProject() || canAttachDisc() {
 			readDrive()
 		}
 		updatePrimary()
@@ -424,6 +426,10 @@ func updatePrimary() {
 		} else if dev != "" && (medium.Writable() != nil || !vol.Writable()) && vol.End > 0 {
 			text = "转存新盘"
 		}
+	}
+	if offlineSource != "" && mode != imagesMode {
+		ready = false
+		text = "等待原光盘"
 	}
 	primary.SetAttribute("TITLE", text)
 	enable(primary, ready)
@@ -515,6 +521,8 @@ func updateWorkspace(count, total, pending int) {
 	note := ""
 	switch {
 	case !has:
+	case offlineSource != "":
+		note = "原光盘已断开，列表保留了未保存的修改。请重新连接光驱并放入原盘。"
 	case medium.Unformatted:
 		note = "盘片尚未格式化，可在光驱工具中初始化。"
 	case vol.Partial:

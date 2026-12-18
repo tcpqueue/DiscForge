@@ -329,8 +329,11 @@ var scannedDrives bool
 // When the drive is still spinning up, polling will keep trying even if
 // another notification never arrives.
 func scanDue(now time.Time) bool {
-	if busy || polling || !watching || mode == imagesMode || modalDepth != 0 {
+	if busy || polling || modalDepth != 0 {
 		return false
+	}
+	if !watching || mode == imagesMode {
+		return liveDrive() != "" && !now.Before(nextPoll)
 	}
 	if runtime.GOOS == "windows" && win.GetInt("DF_MEDIA_PENDING") != 0 {
 		win.SetAttribute("DF_MEDIA_PENDING", 0)
@@ -352,6 +355,8 @@ func poll() {
 		return
 	}
 	p := pick()
+	pathsOnly := !watching || mode == imagesMode
+	source := liveDrive()
 	id := taskID
 	old := dev
 	key := medium.Key
@@ -361,7 +366,7 @@ func poll() {
 		var s mmc.Status
 		var d *mmc.Drive
 		var err error
-		if p != "" {
+		if !pathsOnly && p != "" && drivePresent(a, p) {
 			// Background probes must never launch a privilege prompt.
 			d, err = mmc.OpenQuiet(p)
 			if err == nil {
@@ -378,10 +383,16 @@ func poll() {
 				}
 			}()
 			polling = false
-			if busy || taskID != id || mode == imagesMode || !watching || p != pick() || old != dev || key != medium.Key {
+			if busy || taskID != id || p != pick() || old != dev || source != liveDrive() || key != medium.Key {
 				return
 			}
 			nextPoll = time.Now().Add(discPollInterval)
+			if pathsOnly || mode == imagesMode || !watching {
+				// An open disc can outlive the selected target. Only enumerate
+				// device names here, never probe or select another drive.
+				releaseMissingDrive(a)
+				return
+			}
 			if !scannedDrives && len(a) == 0 {
 				notify("未检测到光驱，可创建或打开镜像。")
 			}
@@ -395,13 +406,28 @@ func poll() {
 				nextPoll = time.Time{}
 				return
 			}
-			if p == "" {
+			if p == "" || !drivePresent(a, p) {
 				return
 			}
 			if err != nil {
+				// Permission to open a new descriptor can differ from the
+				// already authorized reader. Only drop a live source when
+				// the device is gone or an opened drive reports no medium.
+				if dev == p && d != nil && !dirtyProject() {
+					disconnectDrive(p)
+				}
 				waitForDisc(p)
-				if !dirtyProject() && dev == p {
-					replace(blank(), nil, "", "等待光盘", mmc.Status{})
+				return
+			}
+			if dev == p && key != s.Key && dirtyProject() && !canAttachDisc() {
+				disconnectDrive(p)
+			}
+			if offlineSource != "" {
+				if e := reconnectDrive(p, d, s); e == nil {
+					d = nil
+				} else if previousFailed != e.Error() {
+					notify(e.Error())
+					previousFailed = e.Error()
 				}
 				return
 			}
