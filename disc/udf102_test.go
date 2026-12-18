@@ -14,7 +14,7 @@ func TestMasteredSessions(t *testing.T) {
 	m := &mastered102{next: 16}
 	copy(m.setID[:], cs("0123456789abcdefDiscForge"))
 	m.setID[127] = 26
-	v.v = &vat{plain: true, base: 288, identity: map[*Node]int{v.Root: 0}, master: m}
+	v.v = &vat{revision: 0x102, plain: true, base: 288, identity: map[*Node]int{v.Root: 0}, master: m}
 	var all bytes.Buffer
 	dir := t.TempDir()
 	starts := []int{0, 2816, 7040}
@@ -86,7 +86,7 @@ func TestMasteredSessions(t *testing.T) {
 
 func TestMasteredEditsAndRefusals(t *testing.T) {
 	base := New("UDF", "映刻")
-	base.v = &vat{plain: true, base: 288, identity: map[*Node]int{base.Root: 0}, master: &mastered102{next: 16}}
+	base.v = &vat{revision: 0x102, plain: true, base: 288, identity: map[*Node]int{base.Root: 0}, master: &mastered102{next: 16}}
 	tmp := t.TempDir()
 	file := func(name, body string) string {
 		p := filepath.Join(tmp, name)

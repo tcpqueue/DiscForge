@@ -55,7 +55,7 @@ func ReadProject(r io.ReaderAt, starts []int, end int, recorded func(int, int) (
 		if lastUDF != last && current.v.plain {
 			return combined, nil
 		}
-		if !current.v.plain && (current.v.base < starts[lastUDF]+257 || current.v.base >= end || current.v.base+current.v.limit < end || current.v.next < 16 || h(current.v.header, 146) > 0x201) {
+		if !current.v.plain && (current.v.base < starts[lastUDF]+257 || current.v.base >= end || current.v.base+current.v.limit < end || current.v.next < 16 || !current.v.writableVAT()) {
 			return combined, nil
 		}
 	}
@@ -72,16 +72,14 @@ func (v *Volume) FormatName() string {
 	if v.Format == "ISO" {
 		return "ISO9660"
 	}
-	if v.MasteredSession() {
-		return "UDF 1.02"
+	name := RevisionName(v.UDFRevision())
+	if v.v != nil && v.v.plain && !v.MasteredSession() {
+		return name + " 只读"
 	}
-	if v.v != nil && v.v.plain {
-		return "UDF 只读"
+	if v.HasVAT() {
+		return name + " VAT"
 	}
-	if v.v != nil && v.v.revision == 0x200 {
-		return "UDF 2.00 VAT"
-	}
-	return "UDF 2.01 VAT"
+	return name
 }
 
 // Recheck the actual last session immediately before preparing a mixed

@@ -86,7 +86,7 @@ func (v *Volume) Prepare(f *os.File, start, capacity int) (err error) {
 	var q *Volume
 	if v.Format == "ISO" {
 		q, e = OpenISO(r, start)
-	} else if v.MasteredSession() {
+	} else if v.MasteredSession() || v.v == nil && v.UDFRevision() < 0x200 {
 		q, e = OpenUDFAt(r, start, end)
 		if e == nil {
 			_, e = q.inspectMaster()
@@ -95,6 +95,7 @@ func (v *Volume) Prepare(f *os.File, start, capacity int) (err error) {
 		q, e = OpenUDFAt(r, v.Start, end)
 	}
 	check(e)
+	need(q.UDFRevision() == v.UDFRevision(), "回读的文件系统版本与所选版本不同")
 	verifyTree(copyV.Root, q, r)
 	return
 }

@@ -115,14 +115,24 @@ func TestWindowDPI(t *testing.T) {
 	if dirtyProject() {
 		t.Fatal("restored label still dirty")
 	}
-	format.SetAttribute("VALUE", 2)
-	if !dirtyProject() {
-		t.Fatal("format edit not protected")
+	for i, rev := range formatRevisions[1:] {
+		format.SetAttribute("VALUE", i+2)
+		if !dirtyProject() {
+			t.Fatal("format edit not protected")
+		}
+		syncInput()
+		if vol.Format != "UDF" || vol.UDFRevision() != rev {
+			t.Fatalf("wrong selected format %x", rev)
+		}
 	}
-	syncInput()
-	if vol.Format != "UDF" {
-		t.Fatal("format selection")
+	iup.SetFocus(format)
+	send.Call(format.GetPtr("WID"), 0x14f, 1, 0) // CB_SHOWDROPDOWN
+	iup.Flush()
+	if open, _, _ := send.Call(format.GetPtr("WID"), 0x157, 0, 0); open == 0 {
+		t.Fatal("dropdown did not open")
 	}
+	send.Call(format.GetPtr("WID"), 0x14f, 0, 0)
+	iup.SetFocus(files)
 	format.SetAttribute("VALUE", 1)
 	newProject()
 	if vol.Format != "ISO" || len(vol.Root.Kids) != 0 || !empty() || !inZone(viewW/2, viewH/2) {

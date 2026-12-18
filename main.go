@@ -164,6 +164,9 @@ func setDrives(a []string) {
 		sel = len(a) + 1
 	}
 	drive.SetAttribute("VALUE", sel)
+	if win != 0 {
+		fitForm()
+	}
 }
 func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 	if reader != nil {
@@ -179,30 +182,19 @@ func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 	prefs.seal = false
 	sourceName = name
 	label.SetAttribute("VALUE", q.Label)
-	if q.Format == "UDF" {
-		format.SetAttribute("VALUE", "2")
-		if q.Writable() {
-			format.SetAttribute("2", q.FormatName())
-		} else {
-			format.SetAttribute("2", "UDF 只读")
-		}
-		format.SetAttribute("VALUE", "2")
-	} else {
-		format.SetAttribute("2", "UDF 2.01 VAT")
-		format.SetAttribute("VALUE", "1")
-	}
+	showFormats(q)
 	changed = false
-	baselineLabel, baselineFormat = q.Label, q.Format
+	baselineLabel, baselineRevision = q.Label, q.UDFRevision()
 	refresh()
 }
 
-var baselineLabel, baselineFormat = vol.Label, vol.Format
+var baselineLabel, baselineRevision = vol.Label, vol.UDFRevision()
 
 func dirtyProject() bool {
 	if changed || val(label) != baselineLabel {
 		return true
 	}
-	return vol.End == 0 && (format.GetInt("VALUE") == 2) != (baselineFormat == "UDF")
+	return vol.End == 0 && selectedRevision() != baselineRevision
 }
 func resetOK() bool {
 	return !dirtyProject() || confirm("当前有未保存的修改。要放弃这些修改吗？")
@@ -322,9 +314,11 @@ func readDrive() {
 func syncInput() {
 	vol.Label = strings.TrimSpace(val(label))
 	if vol.End == 0 {
-		vol.Format = "ISO"
-		if format.GetInt("VALUE") == 2 {
-			vol.Format = "UDF"
+		rev := selectedRevision()
+		if rev == 0 {
+			vol.Format = "ISO"
+		} else if err := vol.SetUDFRevision(rev); err != nil {
+			vol.Format = ""
 		}
 	}
 }
@@ -496,7 +490,7 @@ func burn() {
 		msg += fmt.Sprintf("\n\n混合盘将沿用第 %d 条轨道的 %s，仅保留当前列表中的文件。早期其他格式的独有文件留在原轨道，不会自动合并。", vol.HistoryTrack(), vol.FormatName())
 	}
 	if vol.MasteredSession() {
-		msg += "\n将新建独立的 UDF 1.02 会话，原会话保持只读。"
+		msg += "\n将新建独立的 " + vol.FormatName() + " 会话，原会话保持只读。"
 	}
 	if dev != "" && medium.Random() {
 		if final {

@@ -64,7 +64,17 @@ func fitForm() {
 		if ok != 0 && int(item) > 0 && newItem > 0 && newItem <= 255 && newItem != int(item) {
 			formSend.Call(hw, cbSetItemHeight, selectionBox, uintptr(newItem))
 		}
-		for i := 0; i < h.GetInt("COUNT"); i++ {
+		// IUP reserves space in font rows, while each actual list item also
+		// has vertical padding. Keep all seven formats reachable without clipping.
+		count := h.GetInt("COUNT")
+		if _, _, ch := iup.GetInt2(h, "CHARSIZE"); ch > 0 && count > 0 {
+			shown := count
+			if shown > 8 {
+				shown = 8
+			}
+			h.SetAttribute("VISIBLEITEMS", (shown*px(28)+ch-1)/ch)
+		}
+		for i := 0; i < count; i++ {
 			formSend.Call(hw, cbSetItemHeight, uintptr(i), uintptr(px(28)))
 		}
 	}

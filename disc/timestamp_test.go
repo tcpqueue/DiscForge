@@ -27,7 +27,7 @@ func TestReopenedModification(t *testing.T) {
 				v.Format = "ISO"
 			}
 			if kind == "UDF102" {
-				v.v = &vat{plain: true, base: 288, identity: map[*Node]int{v.Root: 0}, master: &mastered102{next: 16}}
+				v.v = &vat{revision: 0x102, plain: true, base: 288, identity: map[*Node]int{v.Root: 0}, master: &mastered102{next: 16}}
 			}
 			n, err := v.Root.Add(p)
 			if err != nil {

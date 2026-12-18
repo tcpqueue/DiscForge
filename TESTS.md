@@ -1,3 +1,26 @@
+# 映刻 DiscForge 0.5.0 验证范围
+
+**本轮不操作实体盘，不使用 Windows 虚拟光驱。** 以前在单张 Windows 制作的 UDF 1.02 DVD+R 上做过一次追加。该经验不能推及本版的其他版本、介质或驱动。Windows 7 SP1 / 8.x 兼容包仍为试验版本。
+
+- Windows 11 使用标准版和兼容版构建，检查目标、名称、格式、按钮的实际窗口坐标，以及 100% 到 250% 的 DPI 消息切换、下拉菜单、项目状态及修改时间。模拟缩放不等同于多台实体显示器。
+- 六个 UDF 版本各生成新建、追加和另存镜像。回读检查版本、卷标、目录、修改时间和文件内容。独立会话样本的第二轨起始扇区为 896。另存时保留源区段，避免新布局覆盖旧的读取地址。
+- 另用 mkudffs 2.3 创建 1.50、2.00、2.01、2.50、2.60 的 VAT 基线，各追加两次并比较原数据前缀。镜像均为本地合成文件。udfinfo 可报告可追加 VAT 的分区与末端锚点重叠，读取独立多会话的整盘文件时也可能提示主、备锚点来自不同会话。应结合会话起点和内核回读结果判断，以上测试不构成格式认证。
+- 麒麟 V10 2020 x86_64、V10 SP1 2503 x86_64 及 ARM64 虚拟机使用只读方式验证文件名、数量、内容和时间。ISO9660 分别禁用 Joliet 和 Rock Ridge 检查另一套名称。自检不使用宿主的实体光驱。
+
+### 复现多版本测试
+
+在 Linux 原生目录中执行。测试使用独立的临时目录和 2048 字节逻辑块。
+
+```bash
+samples=$(mktemp -d)
+for rev in 1.50 2.00 2.01 2.50 2.60; do
+  mkudffs --media-type=dvdr --udfrev="$rev" --new-file "$samples/ref$rev.img" 65536
+done
+DF_UDF_REFERENCES="$samples" DF_REV_SAMPLES="$samples" go test -count=1 -v ./disc -run Revision
+```
+
+记录格式参照 [UDF 1.50 虚拟分配表及卷标扩展](https://ecma-international.org/wp-content/uploads/ECMA_TR-112-6_1st_edition_december_2023.pdf#page=34) 和 [UDF 2.60 元数据分区与读取版本](https://ecma-international.org/wp-content/uploads/ECMA_TR-112-2_1st_edition_december_2023.pdf#page=40)。
+
 # 映刻 DiscForge 0.4.2 测试报告
 
 ## 文件列表中的修改时间

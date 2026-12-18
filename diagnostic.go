@@ -48,6 +48,7 @@ func diagnosis(d *mmc.Drive) string {
 				kind = "UDF"
 			}
 			if q, e := disc.OpenUDFAt(d, x, end); e == nil {
+				kind = strings.TrimSuffix(kind, "UDF") + disc.RevisionName(q.UDFRevision())
 				name = q.Label
 			}
 		}

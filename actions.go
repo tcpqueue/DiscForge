@@ -206,6 +206,12 @@ func askName() string {
 	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	return value
 }
+func mountWarning() string {
+	if runtime.GOOS == "windows" {
+		return "\n\nWindows 虚拟光驱挂载未通过稳定性验收，测试中曾出现系统蓝屏。请在映刻中直接打开镜像。"
+	}
+	return ""
+}
 func saveImage(p string) {
 	if vol.Mixed || vol.Partial {
 		message("混合盘请先转存为新项目。")
@@ -220,8 +226,8 @@ func saveImage(p string) {
 		}, func() { savedImage(p) })
 		return
 	}
-	if vol.MasteredSession() || vol.HistoryTrack() > 0 || !vol.Writable() {
-		if !confirm("将当前可见内容另存为独立的只读 UDF 镜像，不修改原盘。") {
+	if !vol.HasVAT() || vol.HistoryTrack() > 0 || !vol.Writable() {
+		if !confirm("将当前可见内容保存为独立的 " + disc.RevisionName(vol.UDFRevision()) + " 只读镜像，保留原文件和原盘。" + mountWarning()) {
 			return
 		}
 		task("正在另存只读 UDF 镜像…", func() error {
@@ -232,10 +238,7 @@ func saveImage(p string) {
 		}, func() { savedImage(p) })
 		return
 	}
-	prompt := "只读镜像适合分发。VAT 镜像可在映刻中继续追加。"
-	if runtime.GOOS == "windows" {
-		prompt += "\n\nWindows 虚拟光驱挂载未通过稳定性验收，测试中曾出现系统蓝屏。请在映刻中直接打开镜像。"
-	}
+	prompt := disc.RevisionName(vol.UDFRevision()) + " 只读镜像适合分发。VAT 镜像可在映刻中继续追加。" + mountWarning()
 	option := alarm(title, prompt, "只读镜像", "VAT 镜像", "取消")
 	if option != 1 && option != 2 {
 		return
@@ -270,13 +273,17 @@ func smokeCheck() error {
 	if len(entries) != 1 {
 		return fmt.Errorf("文件列表测试失败")
 	}
-	for i, kind := range []string{"ISO", "UDF"} {
+	for i, rev := range formatRevisions {
+		kind := "ISO"
+		if rev != 0 {
+			kind = "UDF"
+		}
 		format.SetAttribute("VALUE", i+1)
 		syncInput()
 		if vol.Format != kind {
 			return fmt.Errorf("选择格式错误")
 		}
-		path := filepath.Join(dir, kind+".iso")
+		path := filepath.Join(dir, fmt.Sprintf("%s-%x.iso", kind, rev))
 		if e = vol.Save(path); e != nil {
 			return e
 		}
@@ -290,7 +297,7 @@ func smokeCheck() error {
 		if e != nil {
 			return e
 		}
-		if len(q.Root.Kids) != 1 || !strings.Contains(q.Root.Kids[0].Name, "中文") {
+		if q.UDFRevision() != rev || len(q.Root.Kids) != 1 || !strings.Contains(q.Root.Kids[0].Name, "中文") {
 			return fmt.Errorf("目录异常")
 		}
 	}

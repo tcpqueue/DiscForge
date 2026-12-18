@@ -298,7 +298,8 @@ func buildUI() {
 	iup.SetHandle("df-pixel", iup.ImageRGBA(1, 1, []byte{0, 0, 0, 0}))
 	drive = combo()
 	drives()
-	format = combo("ISO9660 + Joliet + Rock Ridge", "UDF 2.01 VAT")
+	format = combo().SetAttribute("VISIBLEITEMS", 7)
+	showFormats(vol)
 	label = iup.Text().SetAttribute("VALUE", vol.Label)
 	onMetadataEdit := iup.ValueChangedFunc(func(H) int {
 		if !busy && primary != 0 {

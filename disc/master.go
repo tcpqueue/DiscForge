@@ -10,6 +10,18 @@ import (
 func (v *Volume) MasterUDF(path string) (err error) {
 	defer caught(&err)
 	need(v.Format == "UDF", "请选择 UDF")
+	rev := v.UDFRevision()
+	need(knownRevision(rev), "无法按此原始 UDF 版本另存，请先转存到新项目")
+	c := v.Clone()
+	c.v, c.Start, c.End, c.newRevision = nil, 0, 0, rev
+	c.Root.Walk(func(n *Node) {
+		if !n.Dir && n.Source == "" {
+			n.repack = true
+		}
+	})
+	if rev < 0x200 {
+		return c.Save(path)
+	}
 	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0644)
 	check(e)
 	ok := false
@@ -19,20 +31,18 @@ func (v *Volume) MasterUDF(path string) (err error) {
 			os.Remove(path)
 		}
 	}()
-	c := v.Clone()
-	c.v = nil
-	c.End = 0
-	c.Root.Walk(func(n *Node) {
-		if !n.Dir && n.Source == "" {
-			n.repack = true
-		}
-	})
 	check(c.Build(f, 0, 2295104))
 	st, e := f.Stat()
 	check(e)
 	count := int(st.Size() / B)
 	vatVol, e := OpenUDF(f, count)
 	check(e)
+	if rev >= 0x250 {
+		c.masterMetadata(f, vatVol.v.mapping)
+		check(f.Close())
+		ok = true
+		return nil
+	}
 	m := vatVol.v.mapping
 	write := func(pos int, b []byte) { _, e := f.WriteAt(b, int64(pos)*B); check(e) }
 	patch := func(pos int, size int, id int, edit func([]byte)) {
@@ -113,6 +123,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 	check(f.Sync())
 	qv, e := OpenUDF(f, end)
 	check(e)
+	need(qv.UDFRevision() == rev, "镜像版本校验失败")
 	verifyTree(c.Root, qv, io.ReaderAt(f))
 	check(f.Close())
 	ok = true

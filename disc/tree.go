@@ -85,6 +85,7 @@ type Node struct {
 type Volume struct {
 	historyTrack, historyEnd int
 	historyFormat            string
+	newRevision              int
 	Mixed                    bool
 	Partial                  bool
 	Root                     *Node
@@ -325,7 +326,14 @@ func (v *Volume) Build(out io.Writer, start, capacity int) (err error) {
 		a.iso(v)
 	} else {
 		need(v.Format == "UDF", "不支持此格式")
-		if v.MasteredSession() {
+		revision := v.UDFRevision()
+		need(knownRevision(revision), "未支持该 UDF 修订版，不能写入")
+		if v.v == nil && revision < 0x200 {
+			need(start == 0, "新建 UDF 会话必须从空白盘开始")
+			c := *v
+			c.v = &vat{plain: true, revision: revision, base: 288, identity: map[*Node]int{v.Root: 0}, master: &mastered102{next: 16}}
+			a.addMastered(&c, capacity)
+		} else if v.MasteredSession() {
 			a.addMastered(v, capacity)
 		} else {
 			a.udf(v, capacity)

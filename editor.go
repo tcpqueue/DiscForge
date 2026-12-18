@@ -228,6 +228,10 @@ func review(title, text string, ask bool) bool {
 	return ok
 }
 func checkChanges() bool {
+	if vol.Format != "ISO" && vol.Format != "UDF" {
+		message("请选择文件系统版本。")
+		return false
+	}
 	if e := vol.ValidateLabel(); e != nil {
 		message(e.Error())
 		return false

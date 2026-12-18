@@ -17,7 +17,7 @@ type vat struct {
 	mapping                       []int
 	identity                      map[*Node]int
 	header                        []byte
-	plain                         bool
+	plain, metadata               bool
 }
 
 func crc(b []byte) uint16 {
@@ -118,7 +118,7 @@ func reg(b []byte, name string) {
 }
 func ad(b []byte, size, lba, part int) { w(b, 0, size); w(b, 4, lba); s(b, 8, part) }
 func charset(b []byte)                 { copy(b[1:], "OSTA Compressed Unicode") }
-func initial(label string, cap int) []byte {
+func initial(label string, cap, rev int) []byte {
 	b := make([]byte, 273*B)
 	for i, x := range []string{"BEA01", "NSR03", "TEA01"} {
 		q := b[(16+i)*B:]
@@ -152,6 +152,7 @@ func initial(label string, cap int) []byte {
 		ds(l[84:212], label)
 		w(l, 212, B)
 		reg(l[216:], "*OSTA UDF Compliant")
+		s(l, 240, rev)
 		ad(l[248:], B, 0, 1)
 		w(l, 264, 70)
 		w(l, 268, 2)
@@ -160,6 +161,7 @@ func initial(label string, cap int) []byte {
 		w(l, 436, 128)
 		copy(l[440:], []byte{1, 6, 1, 0, 0, 0, 2, 64})
 		reg(l[450:], "*UDF Virtual Partition")
+		s(l, 474, rev)
 		s(l, 482, 1)
 		tag(l, 6, i+1)
 		d := at(i+2, 512)
@@ -182,6 +184,7 @@ func initial(label string, cap int) []byte {
 		x := at(i+4, 512)
 		w(x, 16, 5)
 		reg(x[20:], "*UDF LV Info")
+		s(x, 44, rev)
 		charset(x[52:])
 		ds(x[116:244], label)
 		reg(x[352:], "*DiscForge")
@@ -199,9 +202,7 @@ func initial(label string, cap int) []byte {
 	w(l, 92, 0xffffffff)
 	reg(l[96:], "*DiscForge")
 	w(l, 132, 1)
-	for i := 136; i <= 140; i += 2 {
-		s(l, i, 0x201)
-	}
+	putRevisions(l[136:], rev)
 	tag(l, 9, 128)
 	a := at(256, 512)
 	w(a, 16, 16*B)
@@ -221,16 +222,18 @@ func initial(label string, cap int) []byte {
 	ds(f[304:336], label)
 	ad(f[400:], B, 1, 1)
 	reg(f[416:], "*OSTA UDF Compliant")
+	s(f, 440, rev)
 	tag(f, 256, 0)
 	return b
 }
 func (v *vat) loc(id, part int) int {
 	if part == 1 {
+		need(id >= 0 && id < len(v.mapping), "逻辑块超出分区映射")
 		id = v.mapping[id]
 	} else {
 		need(part == 0, "未知分区")
 	}
-	need(id >= 0 && id < v.limit && v.base+id < v.recordedEnd, "VAT 引用越界")
+	need(id >= 0 && id < v.limit && v.base+id < v.recordedEnd, "UDF 分区引用越界")
 	return v.base + id
 }
 func (v *vat) entry(r io.ReaderAt, id, part int) []byte {
@@ -264,6 +267,9 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node) []byte {
 		lba := u(q, 4)
 		need(length > 0 && length < 1<<30, "不支持稀疏或链式区段")
 		part := 0
+		if typ == 0 && v.metadata && b[27] == 4 {
+			part = 1
+		}
 		if typ == 1 {
 			part = h(q, 8)
 			q = q[16:]
@@ -333,33 +339,49 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (vol *Volume, err err
 	}
 	vol.End = end
 	vol.v = v
-	if l[242]&3 != 0 {
+	if l[242]&3 != 0 || !knownRevision(v.revision) {
 		v.protected = true
 	}
-	if !v.plain {
-		if v.revision != 0x200 && v.revision != 0x201 {
+	if !v.plain && u(l, 268) == 2 && string(l[451:474]) == "*UDF Metadata Partition" {
+		v.readMetadata(r, l, d)
+	} else if !v.plain {
+		if !knownRevision(v.revision) || v.revision < 0x150 || h(l, 474) != v.revision {
 			v.protected = true
 		}
-		need(u(l, 268) == 2 && string(l[451:473]) == "*UDF Virtual Partition" && h(l, 484) == h(d, 22) && u(d, 184) == 2, "仅支持 UDF 2.x VAT 顺序写入盘")
+		need(u(l, 268) == 2 && u(l, 264) == 70 && l[446] == 2 && l[447] == 64 && string(l[451:473]) == "*UDF Virtual Partition" && h(l, 484) == h(d, 22) && u(d, 184) == 2, "不支持该 UDF 虚拟分区布局")
 		v.prev = end - 1 - v.base
+		need(v.base >= start+257 && v.prev >= 1 && v.prev < v.limit, "VAT 超出原分区范围")
 		b := v.entry(r, v.prev, 0)
-		need(b[27] == 248, "最后一扇区不是 VAT，拒绝回退旧目录")
+		need(v.revision == 0x150 && b[27] == 0 && h(b, 0) == 261 && h(b, 2) == 2 || v.revision >= 0x200 && b[27] == 248, "最后一扇区不是 VAT，拒绝回退旧目录")
 		v.next = u(b, 160)
 		if h(b, 0) == 266 {
 			v.next = u(b, 200)
 		}
 		data := v.payload(r, b, nil)
-		sz := h(data, 0)
-		need(sz >= 152 && sz == 152+h(data, 2) && (len(data)-sz)%4 == 0 && h(data, 144) <= 0x201, "不支持的 VAT 修订版")
-		v.header = data[:sz]
+		sz := 0
+		if v.revision == 0x150 {
+			if u(b, 164) != 0 {
+				v.protected = true
+			}
+			data = vol.readVAT150(b, data)
+		} else {
+			sz = h(data, 0)
+			need(sz >= 152 && sz == 152+h(data, 2) && (len(data)-sz)%4 == 0 && h(data, 144) <= 0x250 && data[131] <= 127, "不支持的 VAT 修订版")
+			v.header = append([]byte(nil), data[:sz]...)
+			vol.Label = decode(data[4 : 4+int(data[131])])
+		}
+		if !v.writableVAT() {
+			v.protected = true
+		}
+		need(len(data) > sz && len(data)-sz <= 32<<20, "VAT 映射表无效")
+		v.mapping = make([]int, 0, (len(data)-sz)/4)
 		for i := sz; i < len(data); i += 4 {
 			v.mapping = append(v.mapping, u(data, i))
 		}
-		vol.Label = decode(data[4 : 4+int(data[131])])
 	}
 	f := read(r, v.loc(u(l, 252), h(l, 256)), B)
 	need(good(f) && h(f, 0) == 256, "文件集校验失败")
-	if f[442]&3 != 0 {
+	if f[442]&3 != 0 || h(f, 440) != v.revision {
 		v.protected = true
 	}
 	v.root = u(f, 404)
@@ -460,16 +482,14 @@ func (a *writer) udf(vol *Volume, cap int) {
 	v := vol.v
 	if v == nil {
 		need(start == 0 && cap > 320, "新 UDF 必须从空白盘开始")
-		prefix := initial(vol.Label, cap)
+		prefix := initial(vol.Label, cap, vol.UDFRevision())
 		anchor = prefix[256*B : 256*B+512]
 		a.put(prefix)
-		v = &vat{root: 1, base: 272, limit: cap - 272, mapping: []int{0, 1}, prev: 0xffffffff, next: 16, identity: map[*Node]int{}, header: make([]byte, 152)}
+		v = &vat{revision: vol.UDFRevision(), root: 1, base: 272, limit: cap - 272, mapping: []int{0, 1}, prev: 0xffffffff, next: 16, identity: map[*Node]int{}, header: make([]byte, 152)}
 		s(v.header, 0, 152)
-		for i := 144; i < 150; i += 2 {
-			s(v.header, i, 0x201)
-		}
+		putRevisions(v.header[144:], v.revision)
 	} else {
-		need(!v.plain && !v.protected && v.next >= 16 && v.next < 0xffff0000 && h(v.header, 146) <= 0x201, "仅支持可追加的 UDF 2.00/2.01 VAT 光盘")
+		need(v.writableVAT(), "此 UDF 版本、分区或保护状态不支持 VAT 追加")
 		anchor = read(vol.R, vol.Start+256, 512)
 		need(good(anchor) && h(anchor, 0) == 2 && u(anchor, 12) == vol.Start+256, "原卷锚点异常，不能追加")
 	}
@@ -543,7 +563,11 @@ func (a *writer) udf(vol *Volume, cap int) {
 				if size > B-216 {
 					loc = a.pos - v.base + p/B
 				}
-				tag(buf[p:offsets[i+1]], 257, loc)
+				if v.revision == 0x150 {
+					tag102(buf[p:offsets[i+1]], 257, loc)
+				} else {
+					tag(buf[p:offsets[i+1]], 257, loc)
+				}
 			}
 			if size > B-216 {
 				xs = []Extent{{a.put(buf), size}}
@@ -552,22 +576,35 @@ func (a *writer) udf(vol *Volume, cap int) {
 			}
 		}
 		v.mapping[n.id] = a.pos - v.base
-		a.put(efe(n.id, kind, n.parent.id, v.identity[n], size, links, n.Time, data, xs, v.base))
+		entry := efe(n.id, kind, n.parent.id, v.identity[n], size, links, n.Time, data, xs, v.base)
+		if v.revision == 0x150 {
+			entry = fe150(entry, nil)
+		}
+		a.put(entry)
 	})
 	b := append([]byte{}, v.header...)
-	for i := 4; i < 132; i++ {
-		b[i] = 0
+	if v.revision != 0x150 {
+		clearBytes(b[4:132])
+		ds(b[4:132], vol.Label)
+		w(b, 132, v.prev)
+		w(b, 136, files)
+		w(b, 140, dirs)
 	}
-	ds(b[4:132], vol.Label)
-	w(b, 132, v.prev)
-	w(b, 136, files)
-	w(b, 140, dirs)
 	for _, l := range v.mapping {
 		b = append(b, byte(l), byte(l>>8), byte(l>>16), byte(l>>24))
 	}
+	inline := B - 216
+	if v.revision == 0x150 {
+		tail := make([]byte, 36)
+		reg(tail, "*UDF Virtual Alloc Tbl")
+		s(tail, 24, 0x150)
+		w(tail, 32, v.prev)
+		b = append(b, tail...)
+		inline = B - 176 - 220
+	}
 	size := len(b)
 	var xs []Extent
-	if size > B-216 {
+	if size > inline {
 		xs = []Extent{{a.put(b), size}}
 		b = nil
 	}
@@ -588,6 +625,14 @@ func (a *writer) udf(vol *Volume, cap int) {
 	// Both ICBs refer to the same generation and the same previous VAT.
 	// Only the partition-relative tag location and its checksum differ.
 	entry := efe(n-v.base, 248, 0, v.next+1, size, 0, time.Now(), b, xs, v.base)
+	if v.revision == 0x150 {
+		entry[27] = 0
+		for _, id := range []int{n - 1 - v.base, n - v.base} {
+			w(entry, 12, id)
+			a.put(fe150(entry, vatExtension(id, v.next+1, files, dirs, vol.Label)))
+		}
+		return
+	}
 	a.put(relocatedTag(entry, n-1-v.base))
 	a.put(entry)
 }

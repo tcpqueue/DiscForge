@@ -32,10 +32,12 @@ func (v *Volume) enableMastered(starts []int) {
 func (v *Volume) inspectMaster() (m *mastered102, err error) {
 	defer caught(&err)
 	start, end := v.Start, v.End
+	rev := v.UDFRevision()
+	need(rev == 0x102 || rev == 0x150, "该物理分区版本不支持追加")
 	r := v.R
 	checkBlock := func(pos, id int) []byte {
 		b := read(r, pos, B)
-		need(good(b) && h(b, 0) == id && h(b, 2) == 2 && u(b, 12) == pos, "UDF 1.02 描述符无效")
+		need(good(b) && h(b, 0) == id && h(b, 2) == 2 && u(b, 12) == pos, "UDF 会话描述符无效")
 		return b
 	}
 	for i, code := range []string{"BEA01", "NSR02", "TEA01"} {
@@ -55,15 +57,15 @@ func (v *Volume) inspectMaster() (m *mastered102, err error) {
 		case 1:
 			copy(m.setID[:], b[72:200])
 		case 6:
-			need(h(b, 240) == 0x102 && b[242] == 2 && u(b, 252) == start && h(b, 256) == 0 && u(b, 264) == 6 && u(b, 436) == start+64, "不是受支持的已制作会话")
+			need(h(b, 240) == rev && b[242] == 2 && u(b, 252) == start && h(b, 256) == 0 && u(b, 264) == 6 && u(b, 436) == start+64, "不是受支持的已制作会话")
 		case 5:
 			need(h(b, 22) == 0 && u(b, 184) == 1 && u(b, 192)+288 == u(a, 28), "物理分区边界异常")
 		}
 	}
 	l := checkBlock(start+64, 9)
-	need(u(l, 28) == 1 && u(l, 32) == 0 && u(l, 72) == 1 && u(l, 76) == 46 && u(l, 84) == v.v.limit && h(l, 128) == 0x102 && h(l, 130) == 0x102, "卷完整性记录异常")
+	need(u(l, 28) == 1 && u(l, 32) == 0 && u(l, 72) == 1 && u(l, 76) == 46 && u(l, 84) == v.v.limit && h(l, 128) == rev && h(l, 130) == rev && h(l, 132) == rev, "卷完整性记录异常")
 	f := read(r, start+288, B)
-	need(good(f) && u(f, 12) == start && h(f, 0) == 256 && h(f, 440) == 0x102 && f[442] == 2 && u(f, 448) == 0, "文件集异常")
+	need(good(f) && u(f, 12) == start && h(f, 0) == 256 && h(f, 440) == rev && f[442] == 2 && u(f, 448) == 0, "文件集异常")
 	m.next = u(l, 40)
 	need(m.next >= 16 && m.next < 0xfff00000 && u(l, 44) == 0, "文件编号异常")
 	nf, nd := 0, 0
@@ -151,6 +153,7 @@ func fe102(n *Node, loc, uid int, ext []Extent, size int) []byte {
 func (a *writer) addMastered(v *Volume, capacity int) {
 	start := a.pos
 	m := v.v.master
+	rev := v.UDFRevision()
 	need(v.MasteredSession() && start >= v.End && start%16 == 0, "无法生成独立会话")
 	ids, ident := map[*Node]int{}, map[*Node]int{}
 	nf, nd, next, fe := 0, 0, m.next, start+2
@@ -172,7 +175,7 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 				ids[n] = n.id
 				return
 			}
-			need(n.Source != "" && !n.Mounted, "缺少新增文件来源")
+			need((n.Source != "" || n.repack) && !n.Mounted, "缺少新增文件来源")
 			files = append(files, n)
 		}
 		ids[n] = fe
@@ -192,11 +195,12 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 		need(pos-start <= 65536, "会话目录过大")
 	}
 	firstData := pos
+	// The old extents remain the read source during an image repack.
+	planned := make(map[*Node][]Extent, len(files))
 	for _, n := range files {
-		n.Ext = nil
 		for left := n.Size; left > 0; {
 			cnt := minsize(left, 0x3ffff800)
-			n.Ext = append(n.Ext, Extent{pos, cnt})
+			planned[n] = append(planned[n], Extent{pos, cnt})
 			pos += blocks(cnt)
 			left -= cnt
 			need(pos <= capacity, "容量不足")
@@ -207,7 +211,10 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 		end = start + 768
 	}
 	need(end <= capacity, "光盘剩余空间不足")
-	hdr := initial(v.Label, capacity)
+	hdr := initial(v.Label, capacity, 0x201)
+	if start == 0 {
+		copy(m.setID[:], hdr[96*B+72:96*B+200])
+	}
 	prefix := make([]byte, 290*B)
 	copy(prefix[16*B:19*B], hdr[16*B:19*B])
 	copy(prefix[17*B+1:], "NSR02")
@@ -225,9 +232,9 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 				copy(b[72:200], m.setID[:])
 				s(b, 62, 2)
 			case 4:
-				s(b, 44, 0x102)
+				s(b, 44, rev)
 			case 6:
-				s(b, 240, 0x102)
+				s(b, 240, rev)
 				b[242] = 2
 				ad(b[248:], 2*B, start, 0)
 				w(b, 264, 6)
@@ -257,7 +264,7 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 	w(l, 120, nf)
 	w(l, 124, nd)
 	for i := 128; i <= 132; i += 2 {
-		s(l, i, 0x102)
+		s(l, i, rev)
 	}
 	tag102(l, 9, start+64)
 	tag102(prefix[65*B:65*B+512], 8, start+65)
@@ -274,7 +281,7 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 	s(f, 28, 2)
 	s(f, 30, 2)
 	ad(f[400:], B, ids[v.Root], 0)
-	s(f, 440, 0x102)
+	s(f, 440, rev)
 	f[442] = 2
 	tag102(f, 256, start)
 	tag102(prefix[289*B:289*B+512], 8, start+1)
@@ -285,8 +292,8 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 			z := len(data[n])
 			a.put(fe102(n, ids[n], ident[n], []Extent{{pos, z}}, z))
 			pos += blocks(z)
-		} else if n.Source != "" {
-			a.put(fe102(n, ids[n], ident[n], n.Ext, n.Size))
+		} else if n.Source != "" || n.repack {
+			a.put(fe102(n, ids[n], ident[n], planned[n], n.Size))
 		}
 	})
 	for _, n := range dirs {
@@ -296,7 +303,7 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 	// Old file entries are reused verbatim, including inline files. Only new
 	// input streams are written to the session.
 	for _, n := range files {
-		a.files(&Volume{Root: n})
+		a.files(&Volume{Root: n, R: v.R})
 	}
 	need(a.pos <= reserve, "数据越界")
 	a.put(make([]byte, (reserve-a.pos)*B))
