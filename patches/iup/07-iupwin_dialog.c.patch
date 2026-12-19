@@ -1,0 +1,46 @@
+--- a/external/src/win/iupwin_dialog.c
++++ b/external/src/win/iupwin_dialog.c
+@@ -5,6 +5,7 @@
+  */
+ #include <windows.h>
+ #include <commdlg.h>
++#include <dbt.h>
+ #undef NTDDI_VERSION 
+ #define NTDDI_VERSION NTDDI_VISTA
+ #include <uxtheme.h>
+@@ -977,8 +978,35 @@
+       IupDestroy(ih);
+       break;
+     }
++  case WM_SHOWWINDOW:
++    if (wp && iupAttribGet(ih,"DF_AUTODPI"))
++    {
++      typedef UINT (WINAPI *DpiForWindowFn)(HWND);
++      DpiForWindowFn dpi = (DpiForWindowFn)GetProcAddress(GetModuleHandle(TEXT("user32.dll")), "GetDpiForWindow");
++      if (dpi) iupAttribSetInt(ih,"DF_WINDOWDPI",(int)dpi(ih->handle));
++    }
++    break;
++  case WM_DEVICECHANGE:
++    /* Only a wake-up hint. Do not open a device or trust a path/pointer
++       from the message. The background scanner enumerates optical drives. */
++    if ((wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE ||
++         wp == DBT_DEVNODES_CHANGED) && iupAttribGet(ih, "DF_WATCHMEDIA"))
++      iupAttribSetInt(ih, "DF_MEDIA_PENDING", 1);
++    break;
+   case WM_DPICHANGED:
+     {
++      if (iupAttribGet(ih,"DF_AUTODPI") && lp && LOWORD(wp)>=72 && LOWORD(wp)<=576)
++      {
++        const RECT* suggested = (const RECT*)lp;
++        iupAttribSetInt(ih,"DF_WINDOWDPI",(int)LOWORD(wp));
++        /* The previous monitor's minimum must not constrain a move down. */
++        IupSetAttribute(ih,"MINSIZE","1x1");
++        SetWindowPos(ih->handle,NULL,suggested->left,suggested->top,
++                     suggested->right-suggested->left,suggested->bottom-suggested->top,
++                     SWP_NOZORDER|SWP_NOACTIVATE);
++        *result=0;
++        return 1;
++      }
+       IupRefresh(ih);
+       break;
+     }

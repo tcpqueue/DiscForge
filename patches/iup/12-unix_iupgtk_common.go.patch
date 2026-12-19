@@ -1,0 +1,10 @@
+--- a/unix_iupgtk_common.go
++++ b/unix_iupgtk_common.go
+@@ -3,6 +3,7 @@
+ package iup
+ 
+ /*
++// Runtime GTK 3.18/3.20 CSS selection and per-widget provider reuse.
+ #include "external/src/gtk/iupgtk_common.c"
+ */
+ import "C"

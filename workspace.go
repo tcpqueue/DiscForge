@@ -2,6 +2,7 @@ package main
 
 import (
 	"discforge/disc"
+	"discforge/internal/buildinfo"
 	"discforge/mmc"
 	"fmt"
 	"github.com/gen2brain/iup-go/iup"
@@ -171,9 +172,12 @@ func shortcut(_ H, c int) int {
 	}
 	return iup.IGNORE
 }
+func about() {
+	message("映刻  DiscForge  " + buildinfo.Version + "\n\nISO9660、Joliet、Rock Ridge 和 UDF 数据光盘工具\nGPL-3.0  ·  github.com/tcpqueue/DiscForge")
+}
 func projectMenu() {
 	if !listVisible() {
-		menu(command{"新建项目", newProject}, command{"打开镜像…", chooseImage})
+		menu(command{"新建项目", newProject}, command{"打开镜像…", chooseImage}, command{"关于映刻", about})
 		return
 	}
 	list := []command{{"新建项目\tCtrl+N", newProject}, {"打开镜像…\tCtrl+O", chooseImage}, {"保存镜像…\tCtrl+S", save}}
@@ -183,7 +187,7 @@ func projectMenu() {
 	if len(vol.Root.Kids) > 0 {
 		list = append(list, command{}, command{"全选", selectAll}, command{"导出全部…", func() { export(true, false) }}, command{"转存到新盘…", func() { export(true, true) }})
 	}
-	list = append(list, command{}, command{"项目信息", diagnose}, command{"刻录设置…", configure})
+	list = append(list, command{}, command{"项目信息", diagnose}, command{"刻录设置…", configure}, command{"关于映刻", about})
 	menu(list...)
 }
 

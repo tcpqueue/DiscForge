@@ -71,6 +71,12 @@ type sg struct {
 	Duration, Info               uint32
 }
 
+// Linux sg_io_hdr_t is 64 bytes on ILP32 and 88 on LP64.
+const sgSize = 64 + 6*(unsafe.Sizeof(uintptr(0))-4)
+
+var _ [sgSize]byte = [unsafe.Sizeof(sg{})]byte{}
+var _ [24 + 5*unsafe.Sizeof(uintptr(0))]byte = [unsafe.Offsetof(sg{}.Status)]byte{}
+
 func (d *Drive) send(c, b []byte, out bool) error {
 	var sense [64]byte
 	q := sg{ID: 'S', Direction: -1, Len: byte(len(c)), Max: 64, Size: uint32(len(b)), Command: &c[0], Sense: &sense[0], Timeout: commandTimeout(c[0]) * 1000}

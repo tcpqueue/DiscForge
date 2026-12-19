@@ -3,6 +3,7 @@ package main
 
 import (
 	"discforge/disc"
+	"discforge/internal/cli"
 	"discforge/internal/storage"
 	"discforge/mmc"
 	"fmt"
@@ -784,7 +785,13 @@ func diagnose() {
 	}
 	review("项目信息", t, false)
 }
+
 func main() {
+	if !acceptanceRequested() {
+		if code, handled := cli.Run(os.Args[1:], os.Stdout, os.Stderr); handled {
+			os.Exit(code)
+		}
+	}
 	started := time.Now()
 	// The SP1 GTK file chooser looks up XDG_CURRENT_DESKTOP unconditionally.
 	// Keep real desktop identities, and set a neutral fallback for bare X sessions.
@@ -842,24 +849,7 @@ func main() {
 		poll()
 	}
 	if len(os.Args) > 1 {
-		if os.Args[1] == "--acceptance" || os.Args[1] == "--smoke" {
-			fmt.Println("DF-WINDOW", time.Since(started))
-		}
-		if len(os.Args) == 4 && os.Args[1] == "--acceptance" {
-			if e := acceptance(os.Args[2], os.Args[3]); e != nil {
-				log.Fatal(e)
-			}
-			fmt.Println("DF-ACCEPT OK")
-			return
-		}
-		if os.Args[1] == "--smoke" {
-			for i := 0; i < 10; i++ {
-				iup.LoopStep()
-			}
-			if e := smokeCheck(); e != nil {
-				log.Fatal(e)
-			}
-			fmt.Println("UI OK")
+		if runAcceptance(started) {
 			return
 		}
 		go func() {

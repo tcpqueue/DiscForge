@@ -1,0 +1,18 @@
+--- a/external/src/win/iupwin_dragdrop.c
++++ b/external/src/win/iupwin_dragdrop.c
+@@ -787,6 +787,7 @@
+ 
+ static void winGetClipboardFormatName(CLIPFORMAT cf, TCHAR* name, int len)
+ {
++  if (cf == CF_HDROP) { lstrcpy(name, TEXT("HDROP")); return; }
+   if (cf == CF_TEXT)
+     lstrcpy(name, TEXT("TEXT"));
+   else if (cf == CF_BITMAP)
+@@ -809,6 +810,7 @@
+ 
+ static CLIPFORMAT winRegisterClipboardFormat(const char* name)
+ {
++  if (iupStrEqual(name, "HDROP")) return CF_HDROP;
+   if (iupStrEqual(name, "TEXT"))
+     return CF_TEXT;
+   if (iupStrEqual(name, "BITMAP"))

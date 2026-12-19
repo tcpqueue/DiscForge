@@ -5,8 +5,6 @@ import (
 	"discforge/mmc"
 	"fmt"
 	"github.com/gen2brain/iup-go/iup"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -265,56 +263,6 @@ func saveImage(p string) {
 		}
 		return vol.Save(p)
 	}, func() { savedImage(p) })
-}
-func smokeCheck() error {
-	if e := checkActivity(); e != nil {
-		return e
-	}
-	dir, e := os.MkdirTemp("", "discforge-ui-")
-	if e != nil {
-		return e
-	}
-	defer os.RemoveAll(dir)
-	p := filepath.Join(dir, "中文文件.txt")
-	if e = os.WriteFile(p, []byte("hello"), 0600); e != nil {
-		return e
-	}
-	if _, e = vol.Root.Add(p); e != nil {
-		return e
-	}
-	refresh()
-	if len(entries) != 1 {
-		return fmt.Errorf("文件列表测试失败")
-	}
-	for i, rev := range formatRevisions {
-		kind := "ISO"
-		if rev != 0 {
-			kind = "UDF"
-		}
-		format.SetAttribute("VALUE", i+1)
-		syncInput()
-		if vol.Format != kind {
-			return fmt.Errorf("选择格式错误")
-		}
-		path := filepath.Join(dir, fmt.Sprintf("%s-%x.iso", kind, rev))
-		if e = vol.Save(path); e != nil {
-			return e
-		}
-		f, e := os.Open(path)
-		if e != nil {
-			return e
-		}
-		st, _ := f.Stat()
-		q, e := disc.Open(f, 0, int(st.Size()/disc.B))
-		f.Close()
-		if e != nil {
-			return e
-		}
-		if q.UDFRevision() != rev || len(q.Root.Kids) != 1 || !strings.Contains(q.Root.Kids[0].Name, "中文") {
-			return fmt.Errorf("目录异常")
-		}
-	}
-	return nil
 }
 
 func savedImage(p string) {

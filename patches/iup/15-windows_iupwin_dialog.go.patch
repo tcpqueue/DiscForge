@@ -1,0 +1,11 @@
+--- a/windows_iupwin_dialog.go
++++ b/windows_iupwin_dialog.go
+@@ -3,6 +3,7 @@
+ package iup
+ 
+ /*
++// Forward monitor and device changes to the DiscForge UI timer.
+ #include "external/src/win/iupwin_dialog.c"
+ */
+ import "C"
+\ No newline at end of file

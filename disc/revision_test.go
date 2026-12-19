@@ -2,7 +2,9 @@ package disc
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -137,9 +139,7 @@ func TestRejectRevision(t *testing.T) {
 // Each reference is read as a file and remains unmodified.
 func TestReferenceRevisions(t *testing.T) {
 	ref := os.Getenv("DF_UDF_REFERENCES")
-	if ref == "" {
-		t.Skip("set DF_UDF_REFERENCES to test mkudffs images")
-	}
+
 	for _, rev := range []int{0x150, 0x200, 0x201, 0x250, 0x260} {
 		t.Run(RevisionName(rev), func(t *testing.T) {
 			must := func(e error) {
@@ -148,8 +148,25 @@ func TestReferenceRevisions(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			b, e := os.ReadFile(filepath.Join(ref, fmt.Sprintf("ref%x.%02x.img", rev>>8, rev&255)))
-			must(e)
+			name := fmt.Sprintf("ref%x.%02x.img", rev>>8, rev&255)
+			var b []byte
+			var e error
+			if ref == "" {
+				compressed, err := os.Open(filepath.Join("testdata", name+".gz"))
+				must(err)
+				defer compressed.Close()
+				r, err := gzip.NewReader(compressed)
+				must(err)
+				b, e = io.ReadAll(io.LimitReader(r, 288*B+1))
+				must(e)
+				must(r.Close())
+				if len(b) != 288*B {
+					t.Fatal("unexpected reference size")
+				}
+			} else {
+				b, e = os.ReadFile(filepath.Join(ref, name))
+				must(e)
+			}
 			dir := t.TempDir()
 			for round := 0; round <= 2; round++ {
 				v, e := OpenUDF(bytes.NewReader(b), len(b)/B)

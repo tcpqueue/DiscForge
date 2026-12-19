@@ -1,0 +1,51 @@
+--- a/external/src/gtk/iupgtk_common.c
++++ b/external/src/gtk/iupgtk_common.c
+@@ -492,8 +492,17 @@
+     bg_light = gdk_rgba_to_string(&light_rgba);
+     bg_dark = gdk_rgba_to_string(&dark_rgba);
+     
+-    /* style background color using CSS */
+-    provider = gtk_css_provider_new();
++    /* GTK 3.18 uses :insensitive. Select the spelling at runtime since
++       packages built against a newer GTK also run on Kylin V10 2020.
++       Keep only one background provider per widget during refreshes. */
++    const char* disabled = gtk_get_minor_version() < 20 ? "insensitive" : "disabled";
++    provider = g_object_get_data(G_OBJECT(handle), "df-gtk-bg-provider");
++    if (!provider)
++    {
++      provider = gtk_css_provider_new();
++      g_object_set_data_full(G_OBJECT(handle), "df-gtk-bg-provider", provider, g_object_unref);
++      gtk_style_context_add_provider(gtk_widget_get_style_context(handle), GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_USER);
++    }
+     if (is_txt)
+     {
+       char* selected = gtkGetSelectedColorStr();
+@@ -502,8 +511,8 @@
+                             "*:hover    { background-color: %s; }"
+                             "*:active   { background-color: %s; }"
+                             "*:selected { background-color: %s; }"
+-                            "*:disabled { background-color: %s; }",
+-                            bg, bg_light, bg_dark, selected, bg_light);
++                            "*:%s { background-color: %s; }",
++                            bg, bg_light, bg_dark, selected, disabled, bg_light);
+ 
+       g_free(selected); 
+     }
+@@ -512,15 +521,13 @@
+       css = g_strdup_printf("*          { background-color: %s; }"
+                             "*:hover    { background-color: %s; }"
+                             "*:active   { background-color: %s; }"
+-                            "*:disabled { background-color: %s; }",
+-                            bg, bg_light, bg_dark, bg);
++                            "*:%s { background-color: %s; }",
++                            bg, bg_light, bg_dark, disabled, bg);
+     }
+-    gtk_style_context_add_provider(gtk_widget_get_style_context(handle), GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_USER);
+     gtk_css_provider_load_from_data(provider, css, -1, NULL);
+     
+     g_free(bg); g_free(bg_light); g_free(bg_dark);
+     g_free(css);
+-    g_object_unref(provider);
+   }
+ #else /* GTK < 3.16 */
+   gtk_widget_override_background_color(handle, GTK_STATE_FLAG_NORMAL, &rgba);

@@ -62,6 +62,12 @@ type pass struct {
 	CDB                                        [16]byte
 }
 
+// SCSI_PASS_THROUGH includes pointer alignment before DataBufferOffset.
+const passSize = 44 + 3*(unsafe.Sizeof(uintptr(0))-4)
+
+var _ [passSize]byte = [unsafe.Sizeof(pass{})]byte{}
+var _ [20 + 2*unsafe.Sizeof(uintptr(0))]byte = [unsafe.Offsetof(pass{}.CDB)]byte{}
+
 func (d *Drive) send(c, b []byte, out bool) error {
 	buf := make([]byte, 128+len(b))
 	p := (*pass)(unsafe.Pointer(&buf[0]))

@@ -1,0 +1,61 @@
+name: DiscForge CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev lintian xvfb xauth
+      - run: make vet race
+      - run: make deb acceptance
+      - run: |
+          xvfb-run -a dist/discforge-qa --smoke
+          xvfb-run -a dist/discforge-qa --acceptance "$RUNNER_TEMP/df-check" -
+          dist/discforge-${{ matrix.arch }} --version
+          lintian --fail-on error dist/*.deb
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            dist/*.deb
+            dist/discforge-${{ matrix.arch }}
+            dist/udfmount-${{ matrix.arch }}
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: make windows
+      - run: GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc go vet -tags netgo,nomanifest ./...
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-amd64
+          path: dist/*.exe
+  checksums:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+      - run: make checksums
+      - uses: actions/upload-artifact@v6
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS

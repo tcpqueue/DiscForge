@@ -1,0 +1,10 @@
+--- a/unix_iupgtk_filedlg.go
++++ b/unix_iupgtk_filedlg.go
+@@ -3,6 +3,7 @@
+ package iup
+ 
+ /*
++// DiscForge: localized file chooser with default keyboard response.
+ #include "external/src/gtk/iupgtk_filedlg.c"
+ */
+ import "C"
