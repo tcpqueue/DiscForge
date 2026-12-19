@@ -3,6 +3,7 @@
 package iup
 
 /*
+// Always target GTK 3.18 display APIs, even with newer build headers.
 #include "external/src/gtk/iupgtk_globalattrib.c"
 */
 import "C"

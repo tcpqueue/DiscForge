@@ -1,0 +1,4 @@
+--- a/unix_iupgtk_globalattrib.go
++++ b/unix_iupgtk_globalattrib.go
+@@ -5,0 +6 @@
++// Always target GTK 3.18 display APIs, even with newer build headers.

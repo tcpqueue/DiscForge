@@ -129,9 +129,9 @@ discforge --help
 
 ## 构建和自检
 
-源码包含 Go 程序、IUP 绑定及原生源码、图标、测试和打包脚本，许可见 LICENSE 和 NOTICE。IUP-Go 基于 v0.32.0，调整了 Go 版本声明、Windows 日期控件编译条件、拖放绑定、CF_HDROP 映射、GTK 文件选择框、GTK 3.18 按钮样式、Windows 下拉框内边距及 DPI 消息处理。 参见[补丁复现步骤](patches/iup/README.md)。
+源码包含 Go 程序、IUP 绑定及原生源码、图标、测试和打包脚本，许可见 LICENSE 和 NOTICE。IUP-Go 基于 v0.32.0，调整了 Go 版本声明、Windows 日期控件编译条件、拖放绑定、CF_HDROP 映射、GTK 文件选择框、GTK 3.18 按钮样式、Windows 下拉框内边距、GTK 3.18 显示器信息接口及 DPI 消息处理。 参见[补丁复现步骤](patches/iup/README.md)。
 
 - [版本文件](internal/buildinfo/VERSION)统一控制主程序、诊断、Windows 资源和 DEB。运行 `--version` 显示当前版本，`--help` 显示命令行用法。
-- Linux 需要 Go、GCC、pkg-config、GTK 3 开发包。运行 `make test` 测试整个项目，`make race vet` 检查竞态和静态问题。默认包含五种 mkudffs VAT 参考镜像。设置 `LARGE=1` 会增加超 4 GiB 的测试，请预留 12 GiB 空间。
+- Linux 需要 Go 1.26 或更高版本、GCC、pkg-config、GTK 3 开发包。运行 `make test` 测试整个项目，`make race vet` 检查竞态和静态问题。默认包含五种 mkudffs VAT 参考镜像。设置 `LARGE=1` 会增加超 4 GiB 的测试，请预留 12 GiB 空间。
 - `make linux` 构建当前 Linux 架构，`make deb` 构建对应安装包。交叉构建 Windows 需 x64 MinGW-w64，运行 `make windows`。运行 `make cli` 只构建无界面的命令行工具，`make checksums` 计算交付文件的 SHA-256。
 - `make acceptance` 单独生成验收程序。窗口自检使用 `dist/discforge-qa --smoke`，离线操作验收使用 `dist/discforge-qa --acceptance 新目录路径 -`。普通构建不包含这两个入口。
