@@ -22,11 +22,11 @@ func importMounted(p string) {
 	var m mmc.Status
 	var d *mmc.Drive
 	task("读取系统挂载目录…", func() (err error) {
-		dir, e := mount(p, false)
+		dir, e := backend.Mount(p, false)
 		if e != nil {
 			return e
 		}
-		d, e = mmc.Open(p, false)
+		d, e = backend.Open(p, false)
 		if e != nil {
 			return e
 		}

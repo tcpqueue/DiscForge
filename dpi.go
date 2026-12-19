@@ -43,6 +43,9 @@ func windowSize() string {
 	var w, h int
 	fmt.Sscanf(iup.GetGlobal("SCREENSIZE"), "%dx%d", &w, &h)
 	width, height := px(980), px(660)
+	if preferences.Width > 0 && preferences.Height > 0 {
+		width, height = px(preferences.Width), px(preferences.Height)
+	}
 	if w > px(875) && w < width {
 		width = w
 	}

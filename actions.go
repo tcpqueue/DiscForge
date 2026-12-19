@@ -71,7 +71,7 @@ func manage() {
 		return
 	case "按首个 UDF 会话挂载…":
 		var q string
-		task("等待系统授权并只读挂载首个 UDF 会话…", func() error { var e error; q, e = sessionUDF(p); return e }, func() { openFolder(q); notify("已挂载，可选择读出挂载目录并合并") })
+		task("等待系统授权并只读挂载首个 UDF 会话…", func() error { var e error; q, e = backend.Session(p); return e }, func() { openFolder(q); notify("已挂载，可选择读出挂载目录并合并") })
 		return
 	case "恢复长文件名":
 		recoverNames()
@@ -81,7 +81,7 @@ func manage() {
 		return
 	case "只读挂载 UDF", "卸载文件系统":
 		var txt string
-		task(result, func() error { var e error; txt, e = mount(p, result == "卸载文件系统"); return e }, func() {
+		task(result, func() error { var e error; txt, e = backend.Mount(p, result == "卸载文件系统"); return e }, func() {
 			if result == "只读挂载 UDF" {
 				openFolder(txt)
 			} else {
@@ -93,7 +93,7 @@ func manage() {
 	var status mmc.Status
 	var report string
 	task("检查 "+p, func() error {
-		d, e := mmc.Open(p, false)
+		d, e := backend.Open(p, false)
 		if e != nil {
 			return e
 		}
@@ -127,10 +127,7 @@ func manage() {
 		}
 		replace(blank(), nil, "", "新建项目", mmc.Status{})
 		task(result, func() error {
-			if e := releaseForDevice(p); e != nil {
-				return e
-			}
-			d, e := mmc.Open(p, true)
+			d, e := backend.Exclusive(vol.Context, p)
 			if e != nil {
 				return e
 			}
@@ -330,20 +327,7 @@ func poll() {
 	key := medium.Key
 	polling = true
 	go func() {
-		a := mmc.Drives()
-		var s mmc.Status
-		var d *mmc.Drive
-		var err error
-		if !pathsOnly && p != "" && drivePresent(a, p) {
-			// Background probes must never launch a privilege prompt.
-			d, err = mmc.OpenQuiet(p)
-			if err == nil {
-				err = d.Ready()
-				if err == nil {
-					s, err = d.Probe()
-				}
-			}
-		}
+		a, d, s, err := backend.Scan(p, pathsOnly)
 		jobs <- func() {
 			defer func() {
 				if d != nil {

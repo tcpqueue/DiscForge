@@ -3,9 +3,9 @@ package main
 import (
 	"discforge/disc"
 	"discforge/internal/buildinfo"
-	"discforge/mmc"
 	"fmt"
 	"github.com/gen2brain/iup-go/iup"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -45,6 +45,9 @@ func tint(parent H, c string) H {
 	return iup.BackgroundBox(parent).SetAttribute("BGCOLOR", c).SetAttribute("BACKCOLOR", c).SetAttribute("BACKIMAGE", "df-pixel").SetAttributes("BORDER=NO,EXPAND=YES")
 }
 func spacer(w, h int) H { return raster(iup.Space(), w, h) }
+
+var stopAction iup.FlatActionFunc
+
 func flat(s, icon, tip string, f func()) H {
 	b := scaled(iup.FlatButton(s), "BORDERWIDTH=0,PADDING=8x5,SPACING=6,FOCUSFEEDBACK=YES,ALIGNMENT=ACENTER:ACENTER")
 	b.SetAttribute("BGCOLOR", white).SetAttribute("FGCOLOR", ink).SetAttribute("HLCOLOR", "238 242 247").SetAttribute("PSCOLOR", "224 232 243")
@@ -54,7 +57,7 @@ func flat(s, icon, tip string, f func()) H {
 	if tip != "" {
 		b.SetAttribute("TIP", tip)
 	}
-	b.SetCallback("FLAT_ACTION", iup.FlatActionFunc(func(H) int {
+	b.SetCallback("FLAT_ACTION", iup.FlatActionFunc(func(button H) int {
 		if !busy {
 			f()
 		}
@@ -156,6 +159,10 @@ func selectionMenu() {
 }
 func shortcut(_ H, c int) int {
 	if busy {
+		if c == iup.K_ESC {
+			requestStop(false)
+			return iup.IGNORE
+		}
 		return iup.DEFAULT
 	}
 	if iup.XKeyBase(c) == iup.K_F5 {
@@ -193,10 +200,10 @@ func about() {
 }
 func projectMenu() {
 	if !listVisible() {
-		menu(command{"新建项目", newProject}, command{"打开镜像…", chooseImage}, command{"关于映刻", about})
+		menu(command{"新建项目", newProject}, command{"打开镜像…", chooseImage}, command{"打开项目草稿…", chooseProject}, command{"关于映刻", about})
 		return
 	}
-	list := []command{{"新建项目\tCtrl+N", newProject}, {"打开镜像…\tCtrl+O", chooseImage}, {"保存镜像…\tCtrl+S", save}}
+	list := []command{{"新建项目\tCtrl+N", newProject}, {"打开镜像…\tCtrl+O", chooseImage}, {"打开项目草稿…", chooseProject}, {"另存项目草稿…", saveProject}, {"保存镜像…\tCtrl+S", save}}
 	if listVisible() && mode != copyMode {
 		list = append(list, command{}, command{"添加文件…", pickFiles}, command{"添加文件夹…", addDir}, command{"新建文件夹…", folder}, command{"撤销\tCtrl+Z", undoEdit}, command{"重做\tCtrl+Y", redoEdit})
 	}
@@ -232,6 +239,29 @@ func configure() {
 	}
 	var advanced H
 	controls := []H{row(iup.Label("刻录速度"), iup.Fill(), rate), b, c, a}
+	dir := preferences.Stage
+	field := raster(iup.Text().SetAttribute("READONLY", "YES"), 260, fieldHeight)
+	showDir := func() {
+		name := dir
+		if name == "" {
+			name = "系统默认（用户缓存）"
+		}
+		if env := os.Getenv("DISCFORGE_TEMP"); env != "" {
+			name = "环境变量指定  " + env
+		}
+		field.SetAttribute("VALUE", name).SetAttribute("TIP", name)
+	}
+	showDir()
+	selectDir := btn("选择…", func() {
+		if p := pathDialog("DIR", "选择刻录与拖出暂存目录"); p != "" {
+			dir = p
+			showDir()
+		}
+	})
+	revert := btn("默认", func() { dir = ""; showDir() })
+	enable(selectDir, os.Getenv("DISCFORGE_TEMP") == "")
+	enable(revert, os.Getenv("DISCFORGE_TEMP") == "")
+	controls = append(controls, row(iup.Label("暂存目录"), field, selectDir, revert))
 	if dev != "" && medium.BluRay() {
 		advanced = option("高级选项  允许蓝光使用其他 UDF 版本", advancedBD)
 		controls = append(controls, advanced, secondary("其他设备可能无法读取。此设置仅对当前盘片生效。"))
@@ -247,6 +277,10 @@ func configure() {
 	dialogKeys(dlg, approve, cancel)
 	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	if ok {
+		if e := setStage(dir); e != nil {
+			message(e.Error())
+			return
+		}
 		defer refresh()
 		if n := rate.GetInt("VALUE"); n > 0 && n <= len(rates) {
 			prefs.rate = n - 1
@@ -259,6 +293,9 @@ func configure() {
 		if advanced != 0 {
 			advancedBD = val(advanced) == "ON"
 		}
+		if e := storePreferences(); e != nil {
+			message("保存设置失败：" + e.Error())
+		}
 	}
 }
 func ejectDrive() {
@@ -268,10 +305,10 @@ func ejectDrive() {
 		return
 	}
 	task("正在弹出光盘…", func() error {
-		if err := releaseForDevice(p); err != nil {
+		if err := backend.Release(p); err != nil {
 			return err
 		}
-		d, e := mmc.Open(p, false)
+		d, e := backend.Open(p, false)
 		if e != nil {
 			return e
 		}
@@ -286,7 +323,7 @@ func ejectDrive() {
 }
 func refreshMedia() {
 	var paths []string
-	task("正在查找光驱…", func() error { paths = mmc.Drives(); return nil }, func() {
+	task("正在查找光驱…", func() error { paths = backend.List(); return nil }, func() {
 		refreshDriveList(paths, readDrive)
 	})
 }
@@ -410,6 +447,8 @@ func buildUI() {
 	activity = scaled(iup.Canvas(), "CANFOCUS=NO,BORDER=NO,EXPAND=HORIZONTAL,RASTERSIZE=x37,DRAWTEXTCLIP=YES,DRAWTEXTELLIPSIS=YES").SetAttribute("BGCOLOR", white)
 	activity.SetCallback("ACTION", iup.CanvasActionFunc(paintProgress))
 	cancelTask = raster(flat("取消", "", "请求停止当前任务", func() { requestStop(false) }), 94, fieldHeight)
+	stopAction = func(H) int { requestStop(false); return iup.DEFAULT }
+	cancelTask.SetCallback("FLAT_ACTION", stopAction)
 	taskRow = row(activity, cancelTask)
 	visible(taskRow, false)
 	visible(activity, false)

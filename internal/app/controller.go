@@ -1,0 +1,66 @@
+package app
+
+import (
+	"context"
+	"discforge/mmc"
+)
+
+type Devices interface {
+	List() []string
+	Open(string, bool) (*mmc.Drive, error)
+	Quiet(string) (*mmc.Drive, error)
+}
+type Native struct{}
+
+func (Native) List() []string                            { return mmc.Drives() }
+func (Native) Open(p string, w bool) (*mmc.Drive, error) { return mmc.Open(p, w) }
+func (Native) Quiet(p string) (*mmc.Drive, error)        { return mmc.OpenQuiet(p) }
+
+type Mounts interface {
+	Mount(string, bool) (string, error)
+	Release(string) error
+	Session(string) (string, error)
+}
+type Controller struct {
+	Devices
+	Mounts
+}
+
+// Scan does not open a drive for a paths-only poll or request privileges.
+// The caller owns any returned handle even on failure, and can distinguish
+// missing authorization from an opened drive reporting no medium.
+func (c Controller) Scan(p string, pathsOnly bool) (paths []string, d *mmc.Drive, s mmc.Status, err error) {
+	paths = c.List()
+	if pathsOnly || p == "" {
+		return
+	}
+	for _, path := range paths {
+		if path != p {
+			continue
+		}
+		d, err = c.Quiet(p)
+		if err == nil {
+			err = d.Ready()
+		}
+		if err == nil {
+			s, err = d.Probe()
+		}
+		break
+	}
+	return
+}
+
+// Exclusive releases mounts before opening a writable handle. Callers
+// re-probe media and check the saved target under the new handle.
+func (c Controller) Exclusive(ctx context.Context, p string) (*mmc.Drive, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if e := c.Release(p); e != nil {
+		return nil, e
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.Open(p, true)
+}

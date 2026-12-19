@@ -13,8 +13,6 @@ import (
 	"unicode/utf16"
 )
 
-var staged []string
-
 func dragFile() []byte {
 	if busy {
 		return nil
@@ -29,6 +27,7 @@ func dragFile() []byte {
 	modalDepth++
 	defer func() { modalDepth--; endTask(); refresh(); finishClose() }()
 	var dir string
+	var lease *storage.Lease
 	result := make(chan error, 1)
 	go func() {
 		var err error
@@ -38,7 +37,10 @@ func dragFile() []byte {
 			}
 			result <- err
 		}()
-		dir, err = stageDrag(nodes)
+		lease, err = storage.LeaseDir(preferences.Stage)
+		if err == nil {
+			dir, err = stageDragAt(nodes, lease.Dir)
+		}
 	}()
 	ticker := time.NewTicker(32 * time.Millisecond)
 	defer ticker.Stop()
@@ -48,10 +50,11 @@ wait:
 		case e := <-result:
 
 			if e != nil {
+				lease.Close()
 				notify(e.Error())
 				return nil
 			}
-			staged = append(staged, dir)
+			stagedLeases = append(stagedLeases, lease)
 			break wait
 		case <-ticker.C:
 			updateActivity()
@@ -79,13 +82,17 @@ wait:
 }
 
 func stageDrag(nodes []*disc.Node) (string, error) {
-	if err := ensureSource(); err != nil {
-		return "", err
-	}
 	base, err := storage.StageDir()
 	if err != nil {
 		return "", err
 	}
+	return stageDragAt(nodes, base)
+}
+func stageDragAt(nodes []*disc.Node, base string) (string, error) {
+	if err := ensureSource(); err != nil {
+		return "", err
+	}
+	var err error
 	if err = storage.Check(base, exportBytes(nodes)); err != nil {
 		return "", err
 	}

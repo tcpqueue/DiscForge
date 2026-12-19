@@ -94,7 +94,7 @@ func (n *Node) Changes() []string {
 		if k.Source == "" || k.Mounted {
 			return
 		}
-		if a := filepath.Base(k.Source); a != k.Name {
+		if a := filepath.Base(k.Source); k.draft == nil && a != k.Name {
 			changes = append(changes, a+"  →  "+k.Name)
 		}
 		if k.Original != nil {

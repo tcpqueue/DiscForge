@@ -51,6 +51,17 @@ func checkActivity() error {
 	if !complete || step != 2 || busy || activity.GetInt("VISIBLE") != 0 || label.GetInt("ACTIVE") == 0 || drive.GetInt("ACTIVE") == 0 {
 		return fmt.Errorf("后台任务或界面响应测试失败，阶段 %d", step)
 	}
+	beginTask("取消测试")
+	stop := cancelTask.GetCallback("FLAT_ACTION")
+	if stop == 0 {
+		return fmt.Errorf("缺少取消按钮操作")
+	}
+	stopAction(cancelTask)
+	if running.Context().Err() == nil {
+		return fmt.Errorf("取消按钮未停止任务")
+	}
+	endTask()
+	refresh()
 	fmt.Println("DF-ACTIVITY OK")
 	return nil
 }

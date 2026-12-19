@@ -77,6 +77,7 @@ func read(r io.ReaderAt, lba, n int) []byte {
 type Extent struct{ LBA, Size int }
 type Node struct {
 	repack       bool
+	draft        *draftPart
 	NewDir       bool
 	Other        bool
 	Mounted      bool
@@ -246,6 +247,9 @@ func (n *Node) Stream(r io.ReaderAt, out io.Writer) error { return n.StreamConte
 func (n *Node) StreamContext(ctx context.Context, r io.ReaderAt, out io.Writer) error {
 	if e := transfer.Err(ctx); e != nil {
 		return e
+	}
+	if n.draft != nil {
+		return n.readDraft(ctx, out)
 	}
 	if n.Source != "" {
 		f, e := n.openSource()

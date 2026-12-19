@@ -402,7 +402,7 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 	task("正在读取介质和轨道…", func() error {
 		var e error
 		if d == nil {
-			d, e = mmc.Open(p, false)
+			d, e = backend.Open(p, false)
 			if e != nil {
 				return e
 			}
@@ -605,7 +605,7 @@ func export(all, toDisc bool) {
 		if toDisc && dev != "" {
 			if d, ok := reader.(*mmc.Drive); ok {
 				post("正在弹出光盘…")
-				if err := releaseForDevice(dev); err != nil {
+				if err := backend.Release(dev); err != nil {
 					ejectError = err
 				} else if err := d.Eject(); err != nil {
 					ejectError = err
@@ -775,11 +775,12 @@ func burn() {
 		} else {
 			return fmt.Errorf("请重新读取目标光驱")
 		}
-		cache, e := storage.StageDir()
+		lease, e := storage.LeaseDir(preferences.Stage)
 		if e != nil {
 			return e
 		}
-		f, e := os.CreateTemp(cache, "discforge-*")
+		defer lease.Close()
+		f, e := os.CreateTemp(lease.Dir, "discforge-*")
 		if e != nil {
 			return e
 		}
@@ -793,14 +794,14 @@ func burn() {
 		if e != nil {
 			return e
 		}
-		if e = releaseForDevice(p); e != nil {
+		if e = backend.Release(p); e != nil {
 			return e
 		}
 		released = true
 		if e = reader.Close(); e != nil {
 			return e
 		}
-		d, e := mmc.Open(p, true)
+		d, e := backend.Open(p, true)
 		if e != nil {
 			return fmt.Errorf("无法独占光驱，请先卸载挂载目录并重新读取：%w", e)
 		}
@@ -887,19 +888,24 @@ func main() {
 	}
 	initDPI()
 	initLog()
+	loadPreferences()
 	if logFile != nil {
 		defer logFile.Close()
 	}
 	watching = len(os.Args) == 1
 	buildUI()
 	iup.ShowXY(win, iup.CENTER, iup.CENTER)
+	if !acceptanceRequested() {
+		go storage.CleanStale()
+	}
 	iup.SetFocus(files)
 	refresh()
 	iup.BindFileDrag(files, dragFile)
 	defer func() {
-		for _, p := range staged {
-			os.RemoveAll(p)
+		for _, l := range stagedLeases {
+			l.Close()
 		}
+
 	}()
 	timer := iup.Timer()
 	defer timer.Destroy()
@@ -922,16 +928,23 @@ func main() {
 			return
 		}
 		go func() {
-			paths := mmc.Drives()
+			paths := backend.List()
 			jobs <- func() {
 				if len(known) == 0 {
 					setDrives(paths)
 				}
 			}
 		}()
-		openImage(os.Args[1])
+		if strings.EqualFold(filepath.Ext(os.Args[1]), ".dfproj") {
+			openProject(os.Args[1])
+		} else {
+			openImage(os.Args[1])
+		}
 	}
 	iup.MainLoop()
+	if e := storePreferences(); e != nil && logFile != nil {
+		fmt.Fprintln(logFile, e)
+	}
 	if reader != nil {
 		reader.Close()
 	}
