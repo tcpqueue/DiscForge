@@ -8,6 +8,8 @@ import (
 )
 
 type vat struct {
+	packet                        int
+	spares                        map[int]int
 	revision                      int
 	master                        *mastered102
 	unsupported, recovered        bool
@@ -234,6 +236,12 @@ func (v *vat) loc(id, part int) int {
 		need(part == 0, "未知分区")
 	}
 	need(id >= 0 && id < v.limit && v.base+id < v.recordedEnd, "UDF 分区引用越界")
+	if v.packet > 0 {
+		off := id % v.packet
+		if dst, ok := v.spares[id-off]; ok {
+			return dst + off
+		}
+	}
 	return v.base + id
 }
 func (v *vat) entry(r io.ReaderAt, id, part int) []byte {
@@ -267,21 +275,8 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node, owner int) []byte {
 	need(typ == 0 || typ == 1, "不支持此分配描述符")
 	var out []byte
 	left := size
-	for len(q) > 0 && left > 0 {
-		need(len(q) >= 8, "分配描述符不完整")
-		length := u(q, 0)
-		lba := u(q, 4)
-		need(length > 0 && length < 1<<30, "不支持稀疏或链式区段")
-		// A short AD has no explicit partition number. It inherits the
-		// address space of its ICB, including VAT and metadata partitions.
-		part := owner
-		if typ == 1 {
-			need(len(q) >= 16, "长分配描述符不完整")
-			part = h(q, 8)
-			q = q[16:]
-		} else {
-			q = q[8:]
-		}
+	v.allocationDescriptors(r, q, typ, owner, func(lba, part, length int) {
+		need(left > 0, "UDF 存在多余的文件区段")
 		if length > left {
 			length = left
 		}
@@ -289,7 +284,7 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node, owner int) []byte {
 		for length > 0 {
 			cnt := length
 			addr := v.loc(lba, part)
-			if part == 1 && cnt > B {
+			if (part == 1 || v.packet > 0) && cnt > B {
 				// Collapse physically consecutive blocks without assuming all
 				// virtual extents are contiguous or crossing a sparse mapping.
 				cnt = B
@@ -297,7 +292,7 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node, owner int) []byte {
 					cnt += minsize(B, length-cnt)
 				}
 			}
-			need(addr+blocks(cnt) <= v.base+v.limit && addr+blocks(cnt) <= v.recordedEnd, "文件区域越界")
+			need((v.packet > 0 || addr+blocks(cnt) <= v.base+v.limit) && addr+blocks(cnt) <= v.recordedEnd, "文件区域越界")
 			if n != nil {
 				v.extentBudget--
 				need(v.extentBudget >= 0, "UDF 文件区段过多")
@@ -310,7 +305,7 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node, owner int) []byte {
 			length -= cnt
 			lba += blocks(cnt)
 		}
-	}
+	})
 	need(left == 0, "分配表不完整")
 	return out
 }
@@ -337,7 +332,9 @@ func readUDFTree(r io.ReaderAt, start, end int, latest bool, l, d []byte, mirror
 	if l[242]&3 != 0 || !knownRevision(v.revision) {
 		v.protected = true
 	}
-	if !v.plain && u(l, 268) == 2 && string(l[451:474]) == "*UDF Metadata Partition" {
+	if sparingMap(l, d) {
+		v.readSparing(r, l, start)
+	} else if !v.plain && u(l, 268) == 2 && string(l[451:474]) == "*UDF Metadata Partition" {
 		v.readMetadata(r, l, d, mirror)
 	} else if !v.plain {
 		if !knownRevision(v.revision) || v.revision < 0x150 || h(l, 474) != v.revision {
@@ -551,8 +548,16 @@ func (a *writer) udf(vol *Volume, cap int) {
 				data = buf
 			}
 		}
+		var entry []byte
+		if kind == 5 && len(xs) > (B-216)/16 {
+			head := efe(n.id, kind, n.parent.id, v.identity[n], size, links, n.Time, nil, nil, v.base)
+			var chain []byte
+			entry, chain = chainFile(head, xs, v.base, a.pos-v.base, 0, v.revision)
+			a.put(chain)
+		} else {
+			entry = efe(n.id, kind, n.parent.id, v.identity[n], size, links, n.Time, data, xs, v.base)
+		}
 		v.mapping[n.id] = a.pos - v.base
-		entry := efe(n.id, kind, n.parent.id, v.identity[n], size, links, n.Time, data, xs, v.base)
 		if v.revision == 0x150 {
 			entry = fe150(entry, nil)
 		}

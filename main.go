@@ -635,26 +635,49 @@ func recoverNames() {
 		message("历史名称恢复仅适用于 ISO9660 光盘。")
 		return
 	}
-	if dev == "" || len(medium.Starts) < 2 {
-		message("需要有历史轨道的光盘")
+	if vol.R == nil {
+		message("请先打开 ISO 镜像或读取光盘。")
 		return
+	}
+	rr := true
+	if dev != "" && len(medium.Starts) > 1 {
+		choice := alarm(title, "选择名称来源。只匹配扇区和长度一致的文件，确认预览后才应用。", "优先 Rock Ridge", "历史轨道", "取消")
+		if choice != 1 && choice != 2 {
+			return
+		}
+		rr = choice == 1
 	}
 	before := snapshotNow()
 	var preview []string
 	count := 0
-	task("按文件扇区和长度匹配历史名称…", func() error {
+	task("按文件扇区和长度匹配名称…", func() error {
 		if e := ensureSource(); e != nil {
 			return e
 		}
 		var old []*disc.Volume
-		for _, l := range medium.Starts[:len(medium.Starts)-1] {
-			if q, e := disc.OpenISO(vol.R, l); e == nil {
-				old = append(old, q)
+		if rr {
+			q, e := disc.OpenRockRidge(vol.R, vol.Start)
+			if e != nil {
+				return e
+			}
+			old = append(old, q)
+		} else {
+			for _, l := range medium.Starts[:len(medium.Starts)-1] {
+				if q, e := disc.OpenISO(vol.R, l); e == nil {
+					old = append(old, q)
+				}
 			}
 		}
 		names := map[*disc.Node]string{}
 		vol.Root.Walk(func(n *disc.Node) { names[n] = n.Name })
-		count = vol.Recover(old)
+		if vol.Context.Err() != nil {
+			return vol.Context.Err()
+		}
+		if rr {
+			count = vol.RecoverRockRidge(old[0])
+		} else {
+			count = vol.Recover(old)
+		}
 		vol.Root.Walk(func(n *disc.Node) {
 			if n.Name != names[n] {
 				preview = append(preview, names[n]+" → "+n.Name)
@@ -663,7 +686,7 @@ func recoverNames() {
 		return nil
 	}, func() {
 		if count > 0 {
-			if !review("历史名称恢复预览", strings.Join(preview, "\n"), true) {
+			if !review("名称恢复预览", strings.Join(preview, "\n"), true) {
 				restoreSnapshot(before)
 				return
 			}

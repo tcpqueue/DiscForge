@@ -61,10 +61,16 @@ func (v *Volume) randomDirectory(offset int, p *RandomUDF, hdr []byte) ([]byte, 
 			entry = fe102(n, id, unique[n], []Extent{{randomBase + loc, len(data)}}, len(data))
 			buf = append(buf, data...)
 			buf = append(buf, make([]byte, blocks(len(data))*B-len(data))...)
-		} else if part == 1 {
-			entry = efe(id, 5, ids[n.parent], unique[n], n.Size, 1, n.Time, nil, n.Ext, randomBase)
 		} else {
-			entry = fe102(n, id, unique[n], n.Ext, n.Size)
+			if part == 1 {
+				entry = efe(id, 5, ids[n.parent], unique[n], n.Size, 1, n.Time, nil, nil, randomBase)
+			} else {
+				entry = fe102(n, id, unique[n], nil, n.Size)
+			}
+			var chain []byte
+			entry, chain = chainFile(entry, n.Ext, randomBase, offset+len(buf)/B, part, rev)
+			need(len(buf)+len(chain) <= 192<<20, "UDF 目录过大")
+			buf = append(buf, chain...)
 		}
 		randomTag(entry, h(entry, 0), id, rev)
 		copy(buf[(id-offset)*B:], entry)

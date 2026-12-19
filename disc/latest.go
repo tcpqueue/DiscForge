@@ -76,6 +76,9 @@ func (v *Volume) FormatName() string {
 		return "ISO9660"
 	}
 	name := RevisionName(v.UDFRevision())
+	if v.Sparable() {
+		name += " Sparable"
+	}
 	if v.Recovered() {
 		return name + " 恢复只读"
 	}

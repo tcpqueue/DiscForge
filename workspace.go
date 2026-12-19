@@ -207,6 +207,9 @@ func projectMenu() {
 	if listVisible() && mode != copyMode {
 		list = append(list, command{}, command{"添加文件…", pickFiles}, command{"添加文件夹…", addDir}, command{"新建文件夹…", folder}, command{"撤销\tCtrl+Z", undoEdit}, command{"重做\tCtrl+Y", redoEdit})
 	}
+	if vol.Format == "ISO" && vol.R != nil && mode != copyMode {
+		list = append(list, command{"恢复长文件名（优先 Rock Ridge）…", recoverNames})
+	}
 	if len(vol.Root.Kids) > 0 {
 		list = append(list, command{}, command{"全选", selectAll}, command{"导出全部…", func() { export(true, false) }}, command{"转存到新盘…", func() { export(true, true) }})
 	}

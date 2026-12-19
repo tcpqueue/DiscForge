@@ -242,7 +242,12 @@ func (n *Node) Folder(a string) error {
 
 var short = regexp.MustCompile("(?i)(~[0-9]+(\\.[^.]+)?$|_{3,})")
 
-func (v *Volume) Recover(old []*Volume) int {
+func (v *Volume) Recover(old []*Volume) int { return v.recoverNames(old, false) }
+
+// RecoverRockRidge changes only unambiguous file names, never directory
+// membership or sector references. The caller previews all changes.
+func (v *Volume) RecoverRockRidge(q *Volume) int { return v.recoverNames([]*Volume{q}, true) }
+func (v *Volume) recoverNames(old []*Volume, preferRR bool) int {
 	if v.Format != "ISO" {
 		return 0
 	}
@@ -268,8 +273,8 @@ func (v *Volume) Recover(old []*Volume) int {
 			if n.Dir || n.Source != "" {
 				continue
 			}
-			if short.MatchString(n.Name) {
-				if a := names[key(n)]; a != "" && len(wide(a)) <= 206 && len(a) <= 255 && d.Find(a) == nil {
+			if preferRR || short.MatchString(n.Name) {
+				if a := names[key(n)]; a != "" && a != n.Name && len(wide(a)) <= 206 && len(a) <= 255 && (d.Find(a) == nil || d.Find(a) == n) {
 					n.Name = a
 					count++
 				}

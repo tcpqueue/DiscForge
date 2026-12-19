@@ -41,7 +41,7 @@ func readSequence(r io.ReaderAt, anchor []byte, off, start, end int) (l, d []byt
 			break
 		}
 	}
-	need(l != nil && d != nil && u(l, 212) == B && l[440] == 1 && l[441] == 6 && h(l, 444) == h(d, 22), "不支持的 UDF 分区")
+	need(l != nil && d != nil && u(l, 212) == B && (l[440] == 1 && l[441] == 6 && h(l, 444) == h(d, 22) || sparingMap(l, d)), "不支持的 UDF 分区")
 	return l, d, nil
 }
 

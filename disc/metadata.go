@@ -27,14 +27,13 @@ func (v *vat) readMetadata(r io.ReaderAt, l, d []byte, mirror bool) {
 	}
 	p, n := head+u(b, head-8), u(b, head-4)
 	need(n > 0 && n%8 == 0 && p+n <= 16+h(b, 10), "元数据区段表越界")
-	for ; n > 0; p, n = p+8, n-8 {
-		size, start := u(b, p), u(b, p+4)
+	v.allocationDescriptors(r, b[p:p+n], 0, 0, func(start, part, size int) {
 		need(size > 0 && size < 1<<30 && size%B == 0 && size/B%unit == 0 && start%align == 0 && len(v.mapping)+size/B <= 1<<20, "元数据分区区段无效")
 		need(start+size/B <= v.limit && v.base+start+size/B <= v.recordedEnd, "元数据文件超出光盘")
 		for i := 0; i < size/B; i++ {
 			v.mapping = append(v.mapping, start+i)
 		}
-	}
+	})
 	need(uint64(len(v.mapping))*B == le.Uint64(b[56:]), "元数据文件长度不一致")
 }
 
@@ -61,12 +60,16 @@ func (v *Volume) masterMetadata(f *os.File, m []int) {
 	meta[442] = 2
 	tag(meta[:512], 256, 0)
 	nf, nd, dataEnd := 0, 0, 1
+	large := map[int][]Extent{}
 	v.Root.Walk(func(n *Node) {
 		if n.Dir {
 			nd++
 			return
 		}
 		nf++
+		if len(n.Ext) > (B-216)/16 {
+			large[n.id] = n.Ext
+		}
 		for _, x := range n.Ext {
 			if end := x.LBA - base + blocks(x.Size); end > dataEnd {
 				dataEnd = end
@@ -95,6 +98,12 @@ func (v *Volume) masterMetadata(f *os.File, m []int) {
 			w(q, 220, loc)
 			clearBytes(q[224:])
 			tag(q[:224], 266, id)
+		}
+		if ext := large[id]; len(ext) > 0 {
+			var chain []byte
+			q, chain = chainFile(q, ext, base, len(meta)/B, 1, rev)
+			need(len(meta)+len(chain) <= 192<<20, "元数据过大")
+			meta = append(meta, chain...)
 		}
 		copy(meta[id*B:], q)
 	}

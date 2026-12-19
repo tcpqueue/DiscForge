@@ -312,7 +312,19 @@ func rrInfo(r io.ReaderAt, tail []byte, depth int, budget *int, modified *time.T
 	}
 	return a
 }
-func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
+func OpenISO(r io.ReaderAt, start int) (*Volume, error) { return openISO(r, start, nil) }
+
+// OpenRockRidge reads primary directory records first, falling back to
+// Joliet when the primary tree has no alternate Rock Ridge names.
+func OpenRockRidge(r io.ReaderAt, start int) (*Volume, error) {
+	found := false
+	v, e := openISO(r, start, &found)
+	if e == nil && found {
+		return v, nil
+	}
+	return OpenISO(r, start)
+}
+func openISO(r io.ReaderAt, start int, rr *bool) (v *Volume, err error) {
 	defer classifyParse(&err)
 	defer caught(&err)
 	v = New("ISO", "")
@@ -328,7 +340,7 @@ func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
 		if b[0] == 1 {
 			desc = b
 		}
-		if b[0] == 2 && string(b[88:90]) == "%/" {
+		if rr == nil && b[0] == 2 && string(b[88:90]) == "%/" {
 			desc = b
 			j = true
 			break
@@ -377,6 +389,9 @@ func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
 			} else {
 				if long := rrInfo(r, q[33+z+(1-z%2):], 0, &budget, &modified, v.End, new(bool)); long != "" {
 					a = long
+					if rr != nil {
+						*rr = true
+					}
 				} else {
 					a = strings.TrimSuffix(a, ";1")
 				}
