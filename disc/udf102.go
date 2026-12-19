@@ -67,7 +67,7 @@ func (v *Volume) inspectMaster() (m *mastered102, err error) {
 	f := read(r, start+288, B)
 	need(good(f) && u(f, 12) == start && h(f, 0) == 256 && h(f, 440) == rev && f[442] == 2 && u(f, 448) == 0, "文件集异常")
 	m.next = u(l, 40)
-	need(m.next >= 16 && m.next < 0xfff00000 && u(l, 44) == 0, "文件编号异常")
+	need(m.next >= 16 && int64(m.next) < 0xfff00000 && u(l, 44) == 0, "文件编号异常")
 	nf, nd := 0, 0
 	ids := map[int]bool{}
 	v.Root.Walk(func(n *Node) {
@@ -139,8 +139,8 @@ func fe102(n *Node, loc, uid int, ext []Extent, size int) []byte {
 		}
 	}
 	need(links <= 65535, "子目录过多")
-	w(b, 36, 0xffffffff)
-	w(b, 40, 0xffffffff)
+	w(b, 36, -1)
+	w(b, 40, -1)
 	w(b, 44, 0x14a5)
 	s(b, 48, links)
 	le.PutUint64(b[56:], uint64(size))
@@ -194,7 +194,7 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 		ids[n] = fe
 		fe++
 	})
-	need(nf+nd <= 65536 && next < 0xffff0000, "会话项目数超限")
+	need(nf+nd <= 65536 && int64(next) < 0xffff0000, "会话项目数超限")
 	// Plan directories first so both copies of the VDS are final before output.
 	pos := 288 + fe
 	data := map[*Node][]byte{}

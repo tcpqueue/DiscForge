@@ -10,37 +10,79 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
-var owned = map[string]string{}
+var mountMu sync.Mutex
 
-func existingUDF(dev string) string {
-	b, _ := os.ReadFile("/proc/self/mounts")
-	for _, line := range strings.Split(string(b), "\n") {
-		a := strings.Fields(line)
-		if len(a) > 3 && a[0] == dev && a[2] == "udf" {
-			return strings.NewReplacer("\\040", " ", "\\011", "\t", "\\134", "\\").Replace(a[1])
+type mountRef struct{ id, path string }
+
+var owned = map[string]mountRef{}
+var unquoteMount = strings.NewReplacer("\\040", " ", "\\011", "\t", "\\012", "\n", "\\134", "\\")
+
+func findMount(data, dev string, udfOnly bool) mountRef {
+	for _, line := range strings.Split(data, "\n") {
+		left, right, ok := strings.Cut(line, " - ")
+		if !ok {
+			continue
+		}
+		a, b := strings.Fields(left), strings.Fields(right)
+		if len(a) >= 5 && len(b) >= 2 && unquoteMount.Replace(b[1]) == dev && (!udfOnly || b[0] == "udf") {
+			return mountRef{a[0], unquoteMount.Replace(a[4])}
 		}
 	}
-	return ""
+	return mountRef{}
+}
+func currentMount(dev string, udfOnly bool) mountRef {
+	b, _ := os.ReadFile("/proc/self/mountinfo")
+	return findMount(string(b), dev, udfOnly)
 }
 func releaseMounted() {
+	mountMu.Lock()
+	defer mountMu.Unlock()
 	for p := range sessions {
 		closeSession(p)
 	}
-	for p, m := range owned {
-		if existingUDF(p) == m {
-			mount(p, true)
-		}
+	for p := range owned {
+		releaseLocked(p)
 	}
 }
+func releaseForDevice(p string) error {
+	mountMu.Lock()
+	defer mountMu.Unlock()
+	return releaseLocked(p)
+}
+
+// Only an explicit unmount action may operate on another program's mount.
+func releaseLocked(p string) error {
+	if err := closeSession(p); err != nil {
+		return err
+	}
+	if ref, ok := owned[p]; ok {
+		if ref == currentMount(p, true) {
+			if _, err := mountLocked(p, true); err != nil {
+				return err
+			}
+		}
+		delete(owned, p)
+	}
+	if m := currentMount(p, false); m.path != "" {
+		return fmt.Errorf("光驱仍挂载在 %s，请先在文件管理器中卸载", m.path)
+	}
+	return nil
+}
 func mount(p string, unmount bool) (string, error) {
+	mountMu.Lock()
+	defer mountMu.Unlock()
+	return mountLocked(p, unmount)
+}
+func mountLocked(p string, unmount bool) (string, error) {
 	if unmount && sessions[p] != nil {
 		return "已卸载", closeSession(p)
 	}
 	if !unmount {
-		if path := existingUDF(p); path != "" {
-			return path, nil
+		if ref := currentMount(p, true); ref.path != "" {
+			return ref.path, nil
 		}
 	}
 	conn, e := dbus.SystemBus()
@@ -63,29 +105,42 @@ func mount(p string, unmount bool) (string, error) {
 	if e != nil {
 		return "", fmt.Errorf("系统未能挂载 UDF。可尝试光驱工具中的历史轨道。%w", e)
 	}
-	if path == "" || path != existingUDF(p) {
+	ref := currentMount(p, true)
+	if path == "" || path != ref.path {
 		return "", fmt.Errorf("未确认 UDF 挂载目录")
 	}
-	owned[p] = path
+	owned[p] = ref
 	return path, nil
 }
 
 type sessionMount struct {
 	in   io.WriteCloser
-	proc *exec.Cmd
-	path string
+	ref  mountRef
+	done chan struct{}
+	err  error
 }
 
 var sessions = map[string]*sessionMount{}
 
 func sessionUDF(p string) (string, error) {
+	mountMu.Lock()
+	defer mountMu.Unlock()
 	if m := sessions[p]; m != nil {
-		return m.path, nil
+		select {
+		case <-m.done:
+		default:
+			if currentMount(p, true) == m.ref {
+				return m.ref.path, nil
+			}
+		}
+		if e := closeSession(p); e != nil {
+			return "", e
+		}
 	}
 	if !strings.HasPrefix(p, "/dev/sr") {
 		return "", fmt.Errorf("无效光驱")
 	}
-	if q := existingUDF(p); q != "" {
+	if q := currentMount(p, true); q.path != "" {
 		return "", fmt.Errorf("该光驱已挂载 UDF，请先卸载再指定会话")
 	}
 	cmd := exec.Command("/usr/bin/pkexec", "--disable-internal-agent", "/usr/lib/discforge/udfmount", strings.TrimPrefix(p, "/dev/sr"))
@@ -106,12 +161,15 @@ func sessionUDF(p string) (string, error) {
 	}
 	s, e := bufio.NewReader(out).ReadString('\n')
 	path := strings.TrimSpace(s)
-	if e != nil || !strings.HasPrefix(path, "/run/discforge-udf-") || existingUDF(p) != path {
+	ref := currentMount(p, true)
+	if e != nil || !strings.HasPrefix(path, "/run/discforge-udf-") || ref.path != path {
 		in.Close()
 		cmd.Wait()
-		return "", fmt.Errorf("未取得授权或挂载失败。%s", errText.String())
+		return "", fmt.Errorf("未取得授权或挂载失败。请确认已安装映刻挂载助手，桌面已运行 polkit 认证代理。%s", errText.String())
 	}
-	sessions[p] = &sessionMount{in, cmd, path}
+	m := &sessionMount{in: in, ref: ref, done: make(chan struct{})}
+	sessions[p] = m
+	go func() { m.err = cmd.Wait(); close(m.done) }()
 	return path, nil
 }
 func closeSession(p string) error {
@@ -121,5 +179,6 @@ func closeSession(p string) error {
 	}
 	delete(sessions, p)
 	m.in.Close()
-	return m.proc.Wait()
+	<-m.done
+	return m.err
 }

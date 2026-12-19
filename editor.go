@@ -48,6 +48,9 @@ func undoEdit() {
 	}
 	a := historyEdits[len(historyEdits)-1]
 	historyEdits = historyEdits[:len(historyEdits)-1]
+	restoreSnapshot(a)
+}
+func restoreSnapshot(a snapshot) {
 	vol = a.v
 	changed = a.dirty
 	stack = []*disc.Node{vol.Root}

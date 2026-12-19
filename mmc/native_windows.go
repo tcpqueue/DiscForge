@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -23,6 +25,7 @@ func opticalPath(path string) bool {
 
 func Drives() []string {
 	var a []string
+	used := map[string]bool{}
 	mask, _, _ := logicalDrives.Call()
 	for l := 'A'; l <= 'Z'; l++ {
 		if mask != 0 && mask&(1<<(l-'A')) == 0 {
@@ -31,30 +34,24 @@ func Drives() []string {
 		p := string(l) + ":"
 		if opticalPath(p) {
 			a = append(a, p)
+			target := cdTarget(p)
+			if target != "" {
+				used[target] = true
+			}
+		}
+	}
+	for _, name := range deviceNames("") {
+		if !isCDName(name) {
+			continue
+		}
+		if target := cdTarget(name); target != "" && !used[target] {
+			a = append(a, name)
+			used[target] = true
 		}
 	}
 	return a
 }
-func Open(path string, write bool) (*Drive, error) {
-	if !opticalPath(path) {
-		return nil, fmt.Errorf("未找到光驱")
-	}
-	p, _ := syscall.UTF16PtrFromString("\\\\.\\" + path)
-	h, e := syscall.CreateFile(p, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 3, nil, 3, 0, 0)
-	if e != nil {
-		return nil, e
-	}
-	if write {
-		var n uint32
-		for _, code := range []uint32{0x90018, 0x90020} {
-			if e = syscall.DeviceIoControl(h, code, nil, 0, nil, 0, &n, nil); e != nil {
-				syscall.CloseHandle(h)
-				return nil, e
-			}
-		}
-	}
-	return &Drive{File: os.NewFile(uintptr(h), path), Path: path, write: write}, nil
-}
+func Open(path string, write bool) (*Drive, error) { return openOpticalHandle(path, write) }
 
 type pass struct {
 	Len                                        uint16
@@ -73,7 +70,7 @@ func (d *Drive) send(c, b []byte, out bool) error {
 	p.Sense = 64
 	p.In = 2
 	p.Transfer = uint32(len(b))
-	p.Timeout = 300
+	p.Timeout = commandTimeout(c[0])
 	p.SenseOffset = 64
 	copy(p.CDB[:], c)
 	if len(b) > 0 {
@@ -97,9 +94,103 @@ func (d *Drive) send(c, b []byte, out bool) error {
 		if p.SenseOffset == 64 && p.Sense <= 64 && int(n) >= 64+int(p.Sense) {
 			sense = buf[64 : 64+int(p.Sense)]
 		}
-		return commandFailure(c[0], p.Status, sense)
+		if e := commandFailure(c[0], p.Status, sense); e != nil {
+			return e
+		}
 	}
 	return passReply(c[0], b, buf, int(n), int(p.Transfer), int(p.Offset), out)
 }
 
 func OpenQuiet(path string) (*Drive, error) { return Open(path, false) }
+
+var queryDOS = kernel.NewProc("QueryDosDeviceW")
+
+// Only use exact optical-device names published by the OS. Never pass a
+// user-supplied arbitrary device path through to CreateFile.
+func deviceNames(alias string) []string {
+	var p *uint16
+	if alias != "" {
+		p, _ = syscall.UTF16PtrFromString(alias)
+	}
+	buf := make([]uint16, 32768)
+	n, _, _ := queryDOS.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 || n > uintptr(len(buf)) {
+		return nil
+	}
+	var out []string
+	for data := buf[:n]; len(data) > 0 && data[0] != 0; {
+		i := 0
+		for i < len(data) && data[i] != 0 {
+			i++
+		}
+		out = append(out, syscall.UTF16ToString(data[:i]))
+		if i == len(data) {
+			break
+		}
+		data = data[i+1:]
+	}
+	return out
+}
+func isCDName(s string) bool {
+	if len(s) < 6 || !strings.EqualFold(s[:5], "CdRom") {
+		return false
+	}
+	n, e := strconv.Atoi(s[5:])
+	return e == nil && n >= 0 && n <= 255 && strconv.Itoa(n) == s[5:]
+}
+func cdTarget(name string) string {
+	paths := deviceNames(name)
+	if len(paths) == 0 {
+		return ""
+	}
+	const prefix = "\\Device\\"
+	p := paths[0]
+	if len(p) <= len(prefix) || !strings.EqualFold(p[:len(prefix)], prefix) || !isCDName(p[len(prefix):]) {
+		return ""
+	}
+	return strings.ToLower(p)
+}
+
+func openOpticalHandle(path string, write bool) (*Drive, error) {
+	letter := opticalPath(path)
+	if !letter && (!isCDName(path) || cdTarget(path) == "" || !strings.EqualFold(cdTarget(path), "\\Device\\"+path)) {
+		return nil, fmt.Errorf("未找到系统光驱")
+	}
+	p, _ := syscall.UTF16PtrFromString("\\\\.\\" + path)
+	h, e := syscall.CreateFile(p, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 3, nil, 3, 0, 0)
+	if e != nil {
+		return nil, e
+	}
+	var n uint32
+	var id [12]byte
+	e = syscall.DeviceIoControl(h, 0x2d1080, nil, 0, &id[0], 12, &n, nil)
+	if e == nil && (n < 12 || id[0] != 2 || id[1] != 0 || id[2] != 0 || id[3] != 0) || e != nil && !letter {
+		syscall.CloseHandle(h)
+		return nil, fmt.Errorf("设备类型并非可确认的光驱")
+	}
+	var query, desc [64]byte
+	query[0] = 1 // StorageAdapterProperty
+	limit := 0
+	if syscall.DeviceIoControl(h, 0x2d1400, &query[0], 12, &desc[0], 64, &n, nil) == nil && n >= 12 {
+		limit = int(uint32(desc[8]) | uint32(desc[9])<<8 | uint32(desc[10])<<16 | uint32(desc[11])<<24)
+	}
+	if write {
+		for _, code := range []uint32{0x90018, 0x90020} {
+			if e = syscall.DeviceIoControl(h, code, nil, 0, nil, 0, &n, nil); e != nil {
+				syscall.CloseHandle(h)
+				return nil, e
+			}
+		}
+		// ExclusiveAccessLockDevice without IGNORE_VOLUME. The OS releases
+		// this per-file-object lock on handle cleanup, including process exit.
+		var lock [72]byte
+		lock[0] = 1
+		copy(lock[8:], "DiscForge")
+		e = syscall.DeviceIoControl(h, 0x2c05c, &lock[0], 72, nil, 0, &n, nil)
+		if e != nil && e != syscall.Errno(1) && e != syscall.Errno(50) {
+			syscall.CloseHandle(h)
+			return nil, fmt.Errorf("光驱独占锁失败：%w", e)
+		}
+	}
+	return (&Drive{File: os.NewFile(uintptr(h), path), Path: path, write: write, maxTransfer: limit}).protectTray()
+}

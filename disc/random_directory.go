@@ -30,7 +30,7 @@ func (v *Volume) randomDirectory(offset int, p *RandomUDF, hdr []byte) ([]byte, 
 			p.next++
 		}
 	})
-	need(nf+nd <= 65536 && p.next < 0xffff0000, "UDF 项目过多")
+	need(nf+nd <= 65536 && int64(p.next) < 0xffff0000, "UDF 项目过多")
 	buf := make([]byte, (1+nf+nd)*B)
 	fs := buf[:512]
 	copy(fs, hdr[272*B:])

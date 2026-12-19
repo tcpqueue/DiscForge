@@ -61,18 +61,23 @@ func (d *Drive) setup(s Status, final bool, speed int) error {
 		}
 		selectData := make([]byte, 10+int(b[i+1]))
 		p := selectData[8:]
+		// Preserve page-specific fields. Override only the recording mode, data layout and packet parameters.
+		copy(p, b[i:i+len(p)])
+		bufe := p[2] & 0x40
 		p[0] = 5
 		p[1] = b[i+1]
 		p[4] = 8
 		if s.CD() {
-			p[2] = 1
+			p[2] = bufe | 1
 			p[3] = 4
-			p[15] = 150
+			p[5] = 0
+			be.PutUint32(p[10:], 0)
+			be.PutUint16(p[14:], 150)
 		} else {
-			p[2] = 0x20
+			p[2] = bufe | 0x20
 			p[3] = 0x25
 			p[5] = 16
-			p[13] = 16
+			be.PutUint32(p[10:], 16)
 		}
 		if !final {
 			p[3] |= 0xc0
@@ -84,7 +89,7 @@ func (d *Drive) setup(s Status, final bool, speed int) error {
 		if e != nil {
 			return e
 		}
-		if t[7]&1 == 0 || t[6]&64 == 0 || t[5]&16 != 0 || int(be.Uint32(t[12:])) != s.Next || int(be.Uint32(t[16:])) < s.Free || t[2] != 0 && int(t[2]) != s.Track {
+		if t[7]&1 == 0 || t[6]&64 == 0 || t[5]&trackDamage != 0 || int(be.Uint32(t[12:])) != s.Next || int(be.Uint32(t[16:])) < s.Free || t[2] != 0 && int(t[2]) != s.Track {
 			return fmt.Errorf("写入模式切换后起点变化，请重新读取")
 		}
 	}
@@ -112,7 +117,7 @@ func (d *Drive) writeBlocks(l int, b []byte) error {
 var erased = []byte("DiscForge erased v1")
 
 func (d *Drive) randomStatus(s Status, info []byte) (Status, error) {
-	f, e := d.get(0x23, 0, 0, 252)
+	f, e := d.get(0x23, 0, 0, 260)
 	if e != nil {
 		return s, e
 	}
@@ -195,18 +200,37 @@ func (d *Drive) randomStatus(s Status, info []byte) (Status, error) {
 
 // Commit only after the new extents were read back. Preserve the system
 // area and other sectors. Do not retry if a drive reports a partial write.
-func (d *Drive) commitISO(f *os.File) error {
+func (d *Drive) commitISO(f *os.File, s Status, before os.FileInfo, original, verified []byte) error {
+	info, e := f.Stat()
+	if e != nil {
+		return e
+	}
+	current := make([]byte, 3*B)
+	if _, e = f.ReadAt(current, 16*B); e != nil {
+		return e
+	}
+	if info.Size() != before.Size() || !info.ModTime().Equal(before.ModTime()) || !bytes.Equal(current, verified) ||
+		string(current[:7]) != "\x01CD001\x01" {
+		return fmt.Errorf("暂存目录已变化，未切换目录")
+	}
+	again, e := d.Probe()
+	if e != nil || !s.sameTarget(again) || again.Writable() != nil {
+		return fmt.Errorf("目标光盘已变化，未切换目录")
+	}
 	b := make([]byte, 32*B)
-	if _, e := d.ReadAt(b, 0); e != nil {
+	if _, e = d.ReadAt(b, 0); e != nil {
 		return e
 	}
-	if _, e := f.ReadAt(b[16*B:19*B], 16*B); e != nil {
-		return e
+	if !bytes.Equal(b, original) {
+		return fmt.Errorf("原目录已变化，停止切换")
 	}
-	if !bytes.Equal(b[16*B:16*B+7], []byte("\x01CD001\x01")) {
-		return fmt.Errorf("ISO 主描述符错误")
+	copy(b[16*B:], verified)
+	// Overwrite only the packet containing the descriptors.
+	start := 16
+	if s.block() == 32 {
+		start = 0
 	}
-	if e := d.writeBlocks(0, b); e != nil {
+	if e = d.writeBlocks(start, b[start*B:]); e != nil {
 		return e
 	}
 	if e := d.flush(); e != nil {
@@ -222,6 +246,9 @@ func (d *Drive) commitISO(f *os.File) error {
 	return nil
 }
 func (d *Drive) Initialize(expect Status, progress func(string)) error {
+	if progress == nil {
+		progress = func(string) {}
+	}
 	if !d.write || !expect.Random() {
 		return fmt.Errorf("未取得可擦写盘独占访问权")
 	}
@@ -233,34 +260,10 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 		return fmt.Errorf("介质发生变化或只读")
 	}
 	if s.Unformatted {
-		if s.Profile == 0x2a {
-			return fmt.Errorf("双层 DVD+RW 请先用光驱厂商工具格式化")
-		}
-		f, e := d.get(0x23, 0, 0, 252)
-		if e != nil {
-			return e
-		}
-		want := map[int]byte{0x1a: 0x26, 0x43: 0x30, 0x12: 0, 0x13: 0x13}[s.Profile]
-		for i := 12; i+8 <= int(f[3])+4 && i+8 <= len(f); i += 8 {
-			if f[i+4]>>2 != want || be.Uint32(f[i:]) == 0 {
-				continue
-			}
-			arg := make([]byte, 12)
-			arg[3] = 8
-			copy(arg[4:], f[i:i+8])
-			arg[8] = want << 2
-			if want == 0x26 {
-				arg[9] = 0
-				arg[10] = 0
-				arg[11] = 0
-			}
-			progress("格式化介质，请勿中断供电")
-			if e = d.cmd([]byte{4, 0x11, 0, 0, 0, 0}, arg, true); e != nil {
-				return e
-			}
-			return nil
-		}
-		return fmt.Errorf("光驱未提供可用的格式化参数")
+		return d.format(s, progress)
+	}
+	if s.Profile == 0x1a && s.background == 2 {
+		return fmt.Errorf("DVD+RW 正在后台格式化，暂不能清空")
 	}
 	if s.Total < 320 || s.Total%s.block() != 0 {
 		return fmt.Errorf("容量未对齐")
@@ -268,19 +271,59 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 	buf := make([]byte, 32*B)
 	last := time.Time{}
 	d.transfer("正在清空光盘", 0, s.Total, &last, progress)
-	for i := s.Total; i > 0; {
-		cnt := 32
-		if i < cnt {
-			cnt = i
+	// Preserve the first packet until the rest of the medium is durable.
+	step := 32
+	if d.maxTransfer != 0 && d.maxTransfer < 32*B {
+		step = s.block()
+		if d.maxTransfer < step*B {
+			return fmt.Errorf("单次传输不足一个记录块")
 		}
-		i -= cnt
-		if i == 0 {
-			copy(buf, erased)
+	}
+	write := func(start, end int) error {
+		for i := start; i < end; {
+			cnt := step
+			if cnt > end-i {
+				cnt = end - i
+			}
+			if i == 0 {
+				copy(buf, erased)
+			}
+			if e := d.writeBlocks(i, buf[:cnt*B]); e != nil {
+				return e
+			}
+			if i == 0 {
+				for k := range erased {
+					buf[k] = 0
+				}
+			}
+			i += cnt
+			done := i - 32
+			if start == 0 {
+				done = s.Total
+			} else if start < 32 {
+				done = s.Total - 32 + i - start
+			}
+			d.transfer("正在清空光盘", done, s.Total, &last, progress)
 		}
-		if e = d.writeBlocks(i, buf[:cnt*B]); e != nil {
+		return nil
+	}
+	if e = write(32, s.Total); e != nil {
+		return e
+	}
+	if e = d.flush(); e != nil {
+		return e
+	}
+	if step < 32 {
+		// The erase marker at LBA zero is always the final packet.
+		if e = write(step, 32); e != nil {
 			return e
 		}
-		d.transfer("正在清空光盘", s.Total-i, s.Total, &last, progress)
+		if e = d.flush(); e != nil {
+			return e
+		}
+	}
+	if e = write(0, step); e != nil {
+		return e
 	}
 	progress("正在同步并检查空白盘")
 	if e = d.flush(); e != nil {

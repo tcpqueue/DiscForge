@@ -197,9 +197,9 @@ func initial(label string, cap, rev int) []byte {
 	w(l, 72, 2)
 	w(l, 76, 46)
 	w(l, 80, cap-275)
-	w(l, 84, 0xffffffff)
+	w(l, 84, -1)
 	w(l, 88, cap-272)
-	w(l, 92, 0xffffffff)
+	w(l, 92, -1)
 	reg(l[96:], "*DiscForge")
 	w(l, 132, 1)
 	putRevisions(l[136:], rev)
@@ -239,6 +239,7 @@ func (v *vat) loc(id, part int) int {
 func (v *vat) entry(r io.ReaderAt, id, part int) []byte {
 	b := read(r, v.loc(id, part), B)
 	need(good(b) && (h(b, 0) == 261 || h(b, 0) == 266) && u(b, 12) == id, "UDF 文件项校验失败")
+	need(h(b, 10) >= 160 && (h(b, 0) != 266 || h(b, 10) >= 200), "UDF 文件项头部不完整")
 	return b
 }
 func (v *vat) payload(r io.ReaderAt, b []byte, n *Node, owner int) []byte {
@@ -248,10 +249,12 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node, owner int) []byte {
 	}
 	p := head + u(b, head-8)
 	stop := p + u(b, head-4)
-	need(stop <= 16+h(b, 10) && stop <= len(b), "UDF 分配描述符超出校验范围")
+	need(p >= head && stop >= p && stop <= 16+h(b, 10) && stop <= len(b), "UDF 分配描述符超出校验范围")
 	q := b[p:stop]
-	size := int(le.Uint64(b[56:]))
-	need(size >= 0 && size <= 1<<43, "文件长度异常")
+	rawSize := le.Uint64(b[56:])
+	need(rawSize <= uint64(^uint(0)>>1), "文件长度超出系统支持范围")
+	size := int(rawSize)
+	need(size >= 0 && int64(size) <= 1<<43, "文件长度异常")
 	typ := h(b, 34) & 7
 	if typ == 3 {
 		need(size <= len(q), "内嵌文件不完整")
@@ -355,8 +358,9 @@ func readUDFTree(r io.ReaderAt, start, end int, latest bool, l, d []byte, mirror
 			}
 			data = vol.readVAT150(b, data)
 		} else {
+			need(len(data) >= 152, "VAT 头部不完整")
 			sz = h(data, 0)
-			need(sz >= 152 && sz == 152+h(data, 2) && (len(data)-sz)%4 == 0 && h(data, 144) <= 0x250 && data[131] <= 127, "不支持的 VAT 修订版")
+			need(sz >= 152 && sz <= len(data) && sz == 152+h(data, 2) && (len(data)-sz)%4 == 0 && h(data, 144) <= 0x250 && data[131] <= 127, "不支持的 VAT 修订版")
 			v.header = append([]byte(nil), data[:sz]...)
 			vol.Label = decode(data[4 : 4+int(data[131])])
 		}
@@ -439,8 +443,8 @@ func efe(id, kind, parent, unique, size, links int, tm time.Time, data []byte, e
 	if kind != 248 {
 		s(b, 32, 1)
 	}
-	w(b, 36, 0xffffffff)
-	w(b, 40, 0xffffffff)
+	w(b, 36, -1)
+	w(b, 40, -1)
 	w(b, 44, 0x7ca5)
 	need(links <= 65535, "子目录过多")
 	s(b, 48, links)
@@ -477,7 +481,7 @@ func (a *writer) udf(vol *Volume, cap int) {
 		prefix := initial(vol.Label, cap, vol.UDFRevision())
 		anchor = prefix[256*B : 256*B+512]
 		a.put(prefix)
-		v = &vat{revision: vol.UDFRevision(), root: 1, base: 272, limit: cap - 272, mapping: []int{0, 1}, prev: 0xffffffff, next: 16, identity: map[*Node]int{}, header: make([]byte, 152)}
+		v = &vat{revision: vol.UDFRevision(), root: 1, base: 272, limit: cap - 272, mapping: []int{0, 1}, prev: -1, next: 16, identity: map[*Node]int{}, header: make([]byte, 152)}
 		s(v.header, 0, 152)
 		putRevisions(v.header[144:], v.revision)
 	} else {

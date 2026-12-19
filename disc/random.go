@@ -3,8 +3,10 @@ package disc
 import (
 	"bytes"
 	"crypto/sha256"
+	"discforge/internal/storage"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -101,7 +103,7 @@ func InspectRandomUDF(r io.ReaderAt, capacity int) (p RandomUDF, err error) {
 	li := read(r, start+16, B)
 	checkDescriptor(li, start+16, 9, 126+maps*8)
 	p.next = u(li, 40)
-	need(u(li, 28) == 1 && u(li, 32) == 0 && u(li, 72) == maps && u(li, 76) == 46 && u(li, 80+maps*4) == u(d, 192) && p.next >= 16 && p.next < 0xffff0000 && u(li, 44) == 0, "UDF 卷完整性记录无效")
+	need(u(li, 28) == 1 && u(li, 32) == 0 && u(li, 72) == maps && u(li, 76) == 46 && u(li, 80+maps*4) == u(d, 192) && p.next >= 16 && int64(p.next) < 0xffff0000 && u(li, 44) == 0, "UDF 卷完整性记录无效")
 	checkDescriptor(read(r, start+17, B), start+17, 8, 512)
 	vrs := read(r, 16, 3*B)
 	ns := "NSR03"
@@ -203,6 +205,9 @@ func (v *Volume) PrepareRandomUDF(f *os.File, start, capacity int) (plan RandomU
 		}
 	})
 	need(bytesToWrite <= int64(RandomLimit(capacity)-start)*B, "光盘剩余容量不足")
+	size, e := c.EstimateRandom(start, capacity)
+	check(e)
+	check(storage.Check(filepath.Dir(f.Name()), size))
 	c.Root.link()
 	a := &writer{out: f, pos: start, meter: c.Progress.Start("正在生成可擦写盘数据", contentSize)}
 	plan = c.writeGeneration(a, capacity)
@@ -217,6 +222,17 @@ func (v *Volume) PrepareRandomUDF(f *os.File, start, capacity int) (plan RandomU
 	need(q.Label == c.Label, "UDF 卷标不一致")
 	verifyTree(c.Root, q, preview, c.Progress)
 	return onDisc, nil
+}
+
+func (v *Volume) EstimateRandom(start, capacity int) (size int64, err error) {
+	defer caught(&err)
+	need(start == v.End && (start == 0 || v.random != nil) && capacity >= 768 && capacity <= 70000000 && RandomLimit(capacity)-start >= 96, "可擦写盘写入位置或容量无效")
+	c := v.Clone()
+	c.Progress = nil
+	c.Root.link()
+	a := &writer{pos: start}
+	c.writeGeneration(a, capacity)
+	return int64(a.pos-start) * B, nil
 }
 
 // Volume descriptor sequences are outside the current physical partition.

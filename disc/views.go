@@ -94,9 +94,7 @@ func ReadSessions(r io.ReaderAt, starts []int, end int, recorded func(int, int) 
 		return q, nil
 	}
 	if lastI > lastU {
-		is.MergeOther(ud)
-		return is, nil
+		return is, is.MergeOther(ud)
 	}
-	ud.MergeOther(is)
-	return ud, nil
+	return ud, ud.MergeOther(is)
 }

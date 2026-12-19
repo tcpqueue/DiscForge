@@ -172,7 +172,7 @@ func TestRockRidgeModified(t *testing.T) {
 	fields := append([]byte{'N', 'M', 6, 1, 0, 'x'}, tf...)
 	var got time.Time
 	budget := 4096
-	if name := rrInfo(nil, fields, 0, &budget, &got); name != "x" || !got.Equal(sampleModified.Truncate(10*time.Millisecond)) {
+	if name := rrInfo(nil, fields, 0, &budget, &got, 0, new(bool)); name != "x" || !got.Equal(sampleModified.Truncate(10*time.Millisecond)) {
 		t.Fatal(name, got)
 	}
 	if !rrModified(tf[:30]).IsZero() {

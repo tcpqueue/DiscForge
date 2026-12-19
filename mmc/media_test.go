@@ -21,6 +21,7 @@ func TestProfiles(t *testing.T) {
 						d := Drive{write: true, mock: func(c, b []byte, out bool) error {
 							switch c[0] {
 							case 0x46:
+								be.PutUint32(b, 4)
 								b[7] = profile
 							case 0x51:
 								b[6] = 1
@@ -205,7 +206,7 @@ func TestRecoverOpenTrack(t *testing.T) {
 			b[7] = 2
 			be.PutUint32(b[28:], 1023)
 			if damaged {
-				b[5] = 16
+				b[5] = 0x20
 			}
 		case 0x5b:
 			closed = append(closed, c[2])
@@ -228,7 +229,7 @@ func TestRecoverOpenTrack(t *testing.T) {
 	}
 }
 func TestInitializeBlank(t *testing.T) {
-	for _, p := range []byte{0x1a, 0x43} {
+	for _, p := range []byte{0x12, 0x13, 0x1a, 0x43} {
 		formatted := false
 		d := Drive{write: true, mock: func(c, b []byte, out bool) error {
 			switch c[0] {
@@ -236,17 +237,35 @@ func TestInitializeBlank(t *testing.T) {
 				b[7] = p
 			case 0x51:
 				b[2] = 16
+				if formatted && p == 0x1a {
+					b[7] = 3
+				}
+			case 0:
+			case 0x25:
+				be.PutUint32(b, 4095)
+				be.PutUint32(b[4:], B)
+			case 0x28:
 			case 0x23:
+				if formatted {
+					b[3] = 8
+					b[8] = 2
+					be.PutUint32(b[4:], 4096)
+					return nil
+				}
 				b[3] = 16
 				b[8] = 1
 				be.PutUint32(b[12:], 4096)
-				if p == 0x1a {
+				if p == 0x12 {
+					b[16] = 0
+				} else if p == 0x13 {
+					b[16] = 0x10 << 2
+				} else if p == 0x1a {
 					b[16] = 0x26 << 2
 				} else {
 					b[16] = 0x30 << 2
 				}
 			case 4:
-				if c[1] != 0x11 || !out || be.Uint32(b[4:]) != 4096 {
+				if c[1] != 0x11 || !out || b[1]&2 == 0 || b[8]>>2 == 0x13 || be.Uint32(b[4:]) != 4096 {
 					t.Fatal("format")
 				}
 				formatted = true

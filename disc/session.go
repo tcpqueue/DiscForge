@@ -3,6 +3,7 @@ package disc
 import (
 	"bytes"
 	"crypto/sha256"
+	"discforge/internal/storage"
 	"fmt"
 	"io"
 	"os"
@@ -13,9 +14,19 @@ import (
 )
 
 func Open(r io.ReaderAt, start, end int) (*Volume, error) {
-	v, e := OpenUDF(r, end)
+	v, e := OpenUDFAt(r, start, end)
 	if e == nil {
 		return v, nil
+	}
+	// A VAT continuation has no independent VRS or anchor. Only the
+	// actual last VAT can link that track to the original partition.
+	if start > 0 && end > start+16 {
+		iso, udf, err := ScanSessions(r, []int{start})
+		if err == nil && !iso && !udf {
+			if prior, err := OpenUDF(r, end); err == nil && prior.HasVAT() && prior.v.base < start {
+				return prior, nil
+			}
+		}
 	}
 	q, x := OpenISO(r, start)
 	if x == nil {
@@ -30,6 +41,7 @@ func (v *Volume) Clone() *Volume {
 	c := *v
 	if c.v != nil {
 		x := *c.v
+		x.header = append([]byte(nil), x.header...)
 		x.mapping = append([]int(nil), x.mapping...)
 		x.identity = map[*Node]int{}
 		c.v = &x
@@ -87,7 +99,10 @@ func (v *Volume) PrepareTrack(f *os.File, start, capacity, block int) (err error
 	defer caught(&err)
 	copyV := v.Clone()
 	copyV.trackBlock = block
-	check(copyV.Build(f, start, capacity))
+	size, e := v.EstimateTrack(start, capacity, block)
+	check(e)
+	check(storage.Check(filepath.Dir(f.Name()), size))
+	copyV.layout(f, start, capacity)
 	v.Progress.Stage("正在同步并检查会话目录")
 	check(f.Sync())
 	st, e := f.Stat()
@@ -136,9 +151,15 @@ func verifyTree(root *Node, reopened *Volume, r io.ReaderAt, report Progress) {
 			check(b.Stream(r, meter.Track(h)))
 			need(bytes.Equal(a.digest, h.Sum(nil)), "SHA-256 不符："+a.Name)
 		}
+		children := make(map[string]*Node, len(b.Kids))
+		for _, k := range b.Kids {
+			need(children[k.Name] == nil, "回读目录有重复项："+k.Name)
+			children[k.Name] = k
+		}
 		for _, k := range a.Kids {
-			z := b.Find(k.Name)
-			need(z != nil && k.Name == z.Name, "目录不符："+k.Name)
+			z := children[k.Name]
+			need(z != nil, "目录不符或名称重复："+k.Name)
+			delete(children, k.Name)
 			verify(k, z)
 		}
 	}
@@ -151,6 +172,7 @@ const maxUDFImageBlocks = 70000000
 
 func (v *Volume) Save(path string) (err error) {
 	defer caught(&err)
+	check(storage.NewPath(path))
 	tmp, e := os.CreateTemp(filepath.Dir(path), ".disc-*")
 	check(e)
 	defer os.Remove(tmp.Name())
@@ -160,6 +182,9 @@ func (v *Volume) Save(path string) (err error) {
 	if v.Format == "ISO" {
 		capacity = 2147483647
 	}
+	size, e := v.EstimateTrack(start, capacity, 16)
+	check(e)
+	check(storage.Check(filepath.Dir(path), int64(start)*B+2*size))
 	check(v.Prepare(tmp, start, capacity))
 	_, e = tmp.Seek(0, 0)
 	check(e)
@@ -191,6 +216,7 @@ func (v *Volume) Save(path string) (err error) {
 	check(out.Sync())
 	check(out.Close())
 	ok = true
+	check(storage.SyncDir(filepath.Dir(path)))
 	return
 }
 func (v *Volume) Writable() bool {
@@ -207,9 +233,15 @@ func (n *Node) Folder(a string) error {
 var short = regexp.MustCompile("(?i)(~[0-9]+(\\.[^.]+)?$|_{3,})")
 
 func (v *Volume) Recover(old []*Volume) int {
+	if v.Format != "ISO" {
+		return 0
+	}
 	names := map[string]string{}
 	key := func(n *Node) string { return fmt.Sprint(n.Ext) }
 	for _, q := range old {
+		if q == nil || q.Format != "ISO" {
+			continue
+		}
 		q.Root.Walk(func(n *Node) {
 			if !n.Dir && n.Size > 0 && len(n.Ext) > 0 && valid(n.Name) && !short.MatchString(n.Name) {
 				if last, ok := names[key(n)]; ok && last != n.Name {
@@ -241,8 +273,8 @@ func (v *Volume) Recover(old []*Volume) int {
 }
 func (v *Volume) CheckAppend() (err error) {
 	defer caught(&err)
-	if v.Recovered() || v.Mixed || v.Partial {
-		return fmt.Errorf("从副本恢复、合并或部分读取的目录不能原盘追加")
+	if !v.Writable() || v.Recovered() || v.Mixed || v.Partial || v.R == nil {
+		return fmt.Errorf("只读、受保护或不完整的目录不能原盘追加")
 	}
 	starts := []int{v.Start}
 	if v.historyTrack == 0 && v.Start != 0 {
@@ -279,20 +311,20 @@ func ScanSessions(r io.ReaderAt, starts []int) (hasISO, hasUDF bool, err error) 
 	}
 	return
 }
-func (v *Volume) MergeOther(other *Volume) {
-	v.Mixed = true
-	for _, k := range other.Root.Kids {
-		k.Other = true
-		if v.Root.Find(k.Name) == nil {
-			v.Root.Kids = append(v.Root.Kids, k)
-		} else {
-			old := v.Root.Find(k.Name)
-			if len(old.Ext) > 0 && fmt.Sprint(old.Ext) == fmt.Sprint(k.Ext) {
-				continue
-			}
-			c := *k
-			c.Name = SafeName(v.Root, k.Name)
-			v.Root.Kids = append(v.Root.Kids, &c)
+func (v *Volume) MergeOther(other *Volume) (err error) {
+	defer caught(&err)
+	need(other != nil && other.Root != nil, "没有可合并的目录")
+	root := *v.Root
+	root.Kids = append([]*Node(nil), root.Kids...)
+	for _, k := range other.Clone().Root.Kids {
+		if old := root.Find(k.Name); old != nil && len(old.Ext) > 0 && fmt.Sprint(old.Ext) == fmt.Sprint(k.Ext) {
+			continue
 		}
+		k.Name = SafeName(&root, k.Name)
+		k.Other = true
+		root.Kids = append(root.Kids, k)
 	}
+	v.Root.Kids = root.Kids
+	v.Mixed = true
+	return nil
 }

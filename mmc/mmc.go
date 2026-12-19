@@ -6,34 +6,86 @@ import (
 	"crypto/sha256"
 	"discforge/disc"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
 const B = 2048
 
+// READ TRACK INFORMATION byte 5: bit 4 is Copy, bit 5 is Damage.
+const trackDamage = 0x20
+
+type shortTable struct{ want int }
+
+func (e *shortTable) Error() string {
+	return fmt.Sprintf("光驱返回的表被截断，需要 %d 字节", e.want)
+}
+
 var be = binary.BigEndian
 
 type Drive struct {
-	File  *os.File
-	Path  string
-	write bool
+	mu             sync.Mutex // owns the native descriptor during each command and Close
+	closed, locked bool
+	maxTransfer    int
+	File           *os.File
+	Path           string
+	write          bool
 	// Optional byte counters. The string callback remains available to CLI clients.
 	Progress func(stage string, done, total int64)
 	mock     func([]byte, []byte, bool) error
 }
 
 func (d *Drive) Close() error {
-	if d.File != nil {
-		return d.File.Close()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return nil
 	}
-	return nil
+	d.closed = true
+	var e error
+	if d.locked {
+		e = d.commandLocked(removal(false), nil, false)
+	}
+	if d.File != nil {
+		return errors.Join(e, d.File.Close())
+	}
+	return e
+}
+func removal(prevent bool) []byte {
+	c := []byte{0x1e, 0, 0, 0, 0, 0}
+	if prevent {
+		c[4] = 1
+	}
+	return c
+}
+func (d *Drive) protectTray() (*Drive, error) {
+	if d.write {
+		if e := d.cmd(removal(true), nil, false); e != nil {
+			d.Close()
+			return nil, fmt.Errorf("无法锁定光盘，已停止操作：%w", e)
+		}
+		d.locked = true
+	}
+	return d, nil
 }
 func (d *Drive) cmd(c, b []byte, out bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return os.ErrClosed
+	}
+	return d.commandLocked(c, b, out)
+}
+func (d *Drive) commandLocked(c, b []byte, out bool) error {
+	if d.maxTransfer > 0 && len(b) > d.maxTransfer {
+		return fmt.Errorf("设备单次传输上限为 %d 字节，无法完整传输", d.maxTransfer)
+	}
 	if d.mock != nil {
 		return d.mock(c, b, out)
 	}
@@ -80,11 +132,11 @@ func checkTransfer(op byte, b []byte, n int, out bool) error {
 		}
 	case 0x23:
 		if int(b[3])+4 > n {
-			return fmt.Errorf("格式容量表被截断")
+			return &shortTable{int(b[3]) + 4}
 		}
 	case 0x43:
 		if int(be.Uint16(b))+2 > n {
-			return fmt.Errorf("轨道表被截断")
+			return &shortTable{int(be.Uint16(b)) + 2}
 		}
 	case 0x5a:
 		i := 8 + int(be.Uint16(b[6:]))
@@ -103,6 +155,16 @@ func (d *Drive) get(op, mode byte, addr, n int) ([]byte, error) {
 	be.PutUint16(c[7:], uint16(n))
 	b := make([]byte, n)
 	e := d.cmd(c, b, false)
+	// Retry once with the advertised allocation length. Never parse a partial table.
+	var short *shortTable
+	if errors.As(e, &short) && (op == 0x23 || op == 0x43) {
+		want := short.want
+		if want > n && want <= 65535 {
+			be.PutUint16(c[7:], uint16(want))
+			b = make([]byte, want)
+			e = d.cmd(c, b, false)
+		}
+	}
 	return b, e
 }
 func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
@@ -113,8 +175,15 @@ func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
 	for len(p) > 0 {
 		first := int(off % B)
 		count := (len(p) + first + B - 1) / B
-		if count > 16 {
-			count = 16
+		limit := 16
+		if d.maxTransfer > 0 && d.maxTransfer < limit*B {
+			limit = d.maxTransfer / B
+		}
+		if limit == 0 {
+			return n, fmt.Errorf("设备无法完整读取一个扇区")
+		}
+		if count > limit {
+			count = limit
 		}
 		c := make([]byte, 10)
 		c[0] = 0x28
@@ -135,6 +204,7 @@ func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
 type Status struct {
 	randomUDF                                              *disc.RandomUDF
 	Unformatted                                            bool
+	background                                             byte
 	Total                                                  int
 	ReadOnly                                               bool
 	Profile, State, Session, Track, Start, End, Next, Free int
@@ -196,6 +266,7 @@ func (d *Drive) Probe() (s Status, err error) {
 	if e != nil {
 		return d.readonly(s.Profile, e)
 	}
+	s.background = info[7] & 3
 	s.State = int(info[2] & 3)
 	s.Session = int(info[2] >> 2 & 3)
 	s.Track = int(info[6]) + 256*int(info[11])
@@ -264,6 +335,13 @@ func (d *Drive) Probe() (s Status, err error) {
 			} // preserve the medium fingerprint
 			prev = l
 			if _, e = d.ReadAt(b, int64(l)*B); e != nil {
+				if s.CD() && s.State == 2 && !s.Open && l == s.End-1 && l > s.Start+16 && errors.Is(e, errUnreadableSector) {
+					// Closed CDs may end in unreadable run-out. Never use this
+					// weaker fingerprint to authorize a write or maintenance.
+					s.ReadOnly = true
+					hash.Write([]byte("unreadable CD tail"))
+					continue
+				}
 				if s.Open && s.sequential() {
 					return d.openTrackStatus(s, info)
 				}
@@ -284,7 +362,7 @@ func (d *Drive) Probe() (s Status, err error) {
 		if e != nil {
 			return s, e
 		}
-		s.Valid = t[7]&1 != 0 && t[6]&0x40 != 0 && t[5]&0x10 == 0
+		s.Valid = t[7]&1 != 0 && t[6]&0x40 != 0 && t[5]&trackDamage == 0
 		if track == 255 && t[2] > 0 && t[2] < 255 && int(t[2]) == s.Track+1 {
 			s.Track++
 		}
@@ -298,7 +376,21 @@ func (d *Drive) Probe() (s Status, err error) {
 	copy(s.Key[:], hash.Sum(nil))
 	return s, nil
 }
-func (d *Drive) Eject() error { return d.cmd([]byte{0x1b, 0, 0, 0, 2, 0}, nil, false) }
+func (d *Drive) Eject() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return os.ErrClosed
+	}
+	if d.locked {
+		if err := d.commandLocked(removal(false), nil, false); err != nil {
+			return err
+		}
+		d.locked = false
+		d.write = false
+	}
+	return d.commandLocked([]byte{0x1b, 0, 0, 0, 2, 0}, nil, false)
+}
 func (d *Drive) closeTrack(n int, final bool) error {
 	cmd := []byte{0x5b, 0, 1, 0, 0, byte(n), 0, 0, 0, 0}
 	if e := d.cmd(cmd, nil, false); e != nil {
@@ -324,6 +416,15 @@ func (d *Drive) Burn(expect Status, f *os.File, final bool, speed int, progress 
 	return d.BurnVerified(expect, f, final, speed, true, progress)
 }
 func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, verify bool, progress func(string)) error {
+	return d.burnVerified(expect, f, final, speed, verify, progress, nil)
+}
+func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, verify bool, progress func(string), prepared *[32]byte) error {
+	if progress == nil {
+		progress = func(string) {}
+	}
+	if f == nil {
+		return fmt.Errorf("缺少刻录文件")
+	}
 	if !d.write {
 		return fmt.Errorf("未独占光驱")
 	}
@@ -348,9 +449,8 @@ func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, v
 	if _, e = f.Seek(0, 0); e != nil {
 		return e
 	}
-	if e = d.setup(s, final, speed); e != nil {
-		return e
-	}
+	var original, verified []byte
+	var expected [32]byte
 	if s.Random() {
 		b := make([]byte, 7)
 		if _, e = f.ReadAt(b, 16*B); e != nil || string(b) != "\x01CD001\x01" {
@@ -363,6 +463,26 @@ func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, v
 	}
 	if count%blocks != 0 {
 		return fmt.Errorf("数据长度不符合光驱块大小")
+	}
+	if d.maxTransfer > 0 && blocks*B > d.maxTransfer {
+		return fmt.Errorf("光驱单次传输上限不足以写入完整记录块")
+	}
+	if s.Random() && s.Next > 0 {
+		original = make([]byte, 32*B)
+		if _, e = d.ReadAt(original, 0); e != nil {
+			return e
+		}
+		if prepared != nil {
+			expected = *prepared
+		} else if expected, e = trackDigest(f, stat.Size()); e != nil {
+			return e
+		}
+	}
+	if e = d.CheckRecordingMode(s); e != nil {
+		return e
+	}
+	if e = d.setup(s, final, speed); e != nil {
+		return e
 	}
 	b := make([]byte, B*blocks)
 	last := time.Time{}
@@ -396,6 +516,7 @@ func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, v
 		return e
 	}
 	got := make([]byte, len(b))
+	hash := sha256.New()
 	for n := 0; n < count; n += blocks {
 		if _, e = io.ReadFull(f, b); e != nil {
 			return e
@@ -406,17 +527,32 @@ func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, v
 		if !bytes.Equal(b, got) {
 			return fmt.Errorf("已写入，回读不匹配：%d", s.Next+n)
 		}
+		if original != nil {
+			hash.Write(got)
+			if n <= 16 && n+blocks >= 19 {
+				verified = append([]byte(nil), got[(16-n)*B:(19-n)*B]...)
+			}
+		}
 		d.transfer("正在回读校验光盘", n+blocks, count, &last, progress)
 	}
 	if s.Random() && s.Next > 0 {
 		progress("校验完成，切换 ISO 目录")
-		return d.commitISO(f)
+		if !bytes.Equal(hash.Sum(nil), expected[:]) {
+			return fmt.Errorf("校验数据与原始计划不同，未切换目录")
+		}
+		return d.commitISO(f, s, stat, original, verified)
 	}
 	return nil
 }
 
 // Maintenance rechecks the exact medium after the confirmation dialog.
 func (d *Drive) Maintenance(expect Status, erase bool) error {
+	return d.MaintenanceProgress(expect, erase, nil)
+}
+func (d *Drive) MaintenanceProgress(expect Status, erase bool, report func(string)) error {
+	if report == nil {
+		report = func(string) {}
+	}
 	if !d.write {
 		return fmt.Errorf("需要独占访问")
 	}
@@ -431,7 +567,10 @@ func (d *Drive) Maintenance(expect Status, erase bool) error {
 		if s.Profile != 0x0a && s.Profile != 0x14 {
 			return fmt.Errorf("快速擦除仅限 CD-RW / 顺序 DVD-RW")
 		}
-		return d.cmd([]byte{0xa1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil, false)
+		if e = d.cmd([]byte{0xa1, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil, false); e != nil {
+			return e
+		}
+		return d.waitMaintenance(s, true, report, time.Now().Add(4*time.Hour), time.Second)
 	}
 	if !s.sequential() || !s.Open || s.State != 1 || s.Track <= 0 || s.Track > 254 {
 		return fmt.Errorf("只能修复具有有效末轨的未关闭会话")
@@ -440,7 +579,7 @@ func (d *Drive) Maintenance(expect Status, erase bool) error {
 	if e != nil {
 		return e
 	}
-	if int(t[2]) != s.Track || t[6]&0x40 != 0 || t[7]&2 == 0 || t[5]&16 != 0 || be.Uint32(t[28:]) <= be.Uint32(t[8:]) {
+	if int(t[2]) != s.Track || t[6]&0x40 != 0 || t[7]&2 == 0 || t[5]&trackDamage != 0 || be.Uint32(t[28:]) <= be.Uint32(t[8:]) {
 		return fmt.Errorf("末轨无有效记录，停止操作")
 	}
 	return d.finish(s, false)
@@ -476,7 +615,7 @@ func (d *Drive) openTrackStatus(s Status, info []byte) (Status, error) {
 	if e != nil {
 		return s, e
 	}
-	if int(b[2]) != s.Track || b[7]&2 == 0 || b[6]&64 != 0 || b[5]&16 != 0 {
+	if int(b[2]) != s.Track || b[7]&2 == 0 || b[6]&64 != 0 || b[5]&trackDamage != 0 {
 		return s, fmt.Errorf("末次轨道不完整或已损坏，无法确认可修复状态")
 	}
 	s.Start = int(be.Uint32(b[8:]))

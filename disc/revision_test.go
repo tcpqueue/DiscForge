@@ -113,7 +113,12 @@ func TestRevisionRoundTrip(t *testing.T) {
 					l := x[97*B:][:510]
 					w(l, offset, 0xffffffff)
 					tag(l, 6, 97)
-					if _, err := OpenUDF(bytes.NewReader(x), len(x)/B); err == nil {
+					q, err := OpenUDF(bytes.NewReader(x), len(x)/B)
+					if offset == 486 {
+						if err != nil || !q.Recovered() || q.Writable() {
+							t.Fatalf("metadata mirror: %v", err)
+						}
+					} else if err == nil {
 						t.Fatalf("bad map accepted %d", offset)
 					}
 				}

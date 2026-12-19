@@ -127,6 +127,9 @@ func manage() {
 		}
 		replace(blank(), nil, "", "新建项目", mmc.Status{})
 		task(result, func() error {
+			if e := releaseForDevice(p); e != nil {
+				return e
+			}
 			d, e := mmc.Open(p, true)
 			if e != nil {
 				return e
@@ -136,8 +139,14 @@ func manage() {
 				d.Progress = reportProgress
 				return d.Initialize(status, post)
 			}
-			return d.Maintenance(status, erase)
-		}, func() { watching = true; message("操作完成，正在重新检测盘片。") })
+			d.Progress = reportProgress
+			return d.MaintenanceProgress(status, erase, post)
+		}, func() {
+			previousFailed = ""
+			nextPoll = time.Time{}
+			watching = true
+			message("操作完成，正在重新检测盘片。")
+		})
 	})
 }
 func history() {

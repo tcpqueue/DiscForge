@@ -3,6 +3,7 @@ package main
 
 import (
 	"discforge/disc"
+	"discforge/internal/storage"
 	"discforge/mmc"
 	"fmt"
 	"github.com/gen2brain/iup-go/iup"
@@ -206,6 +207,7 @@ func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 	if reader != nil {
 		reader.Close()
 	}
+	previousFailed = ""
 	historyEdits = nil
 	offlineSource = ""
 	imagePath = ""
@@ -484,6 +486,10 @@ func save() {
 	if filepath.Ext(p) == "" {
 		p += ".iso"
 	}
+	if err := storage.NewPath(p); err != nil {
+		message(err.Error())
+		return
+	}
 	saveImage(p)
 }
 func export(all, transfer bool) {
@@ -511,6 +517,9 @@ func export(all, transfer bool) {
 		if e := ensureSource(); e != nil {
 			return e
 		}
+		if e := storage.Check(dst, exportBytes(list)); e != nil {
+			return e
+		}
 		dir, e = os.MkdirTemp(dst, "光盘导出-")
 		if e != nil {
 			return e
@@ -529,7 +538,9 @@ func export(all, transfer bool) {
 		if transfer && dev != "" {
 			if d, ok := reader.(*mmc.Drive); ok {
 				post("正在弹出光盘…")
-				if err := d.Eject(); err != nil {
+				if err := releaseForDevice(dev); err != nil {
+					ejectError = err
+				} else if err := d.Eject(); err != nil {
 					ejectError = err
 				}
 			}
@@ -553,6 +564,10 @@ func export(all, transfer bool) {
 	})
 }
 func recoverNames() {
+	if vol.Format != "ISO" {
+		message("历史名称恢复仅适用于 ISO9660 光盘。")
+		return
+	}
 	if dev == "" || len(medium.Starts) < 2 {
 		message("需要有历史轨道的光盘")
 		return
@@ -581,11 +596,11 @@ func recoverNames() {
 		return nil
 	}, func() {
 		if count > 0 {
-			remember(before)
 			if !review("历史名称恢复预览", strings.Join(preview, "\n"), true) {
-				undoEdit()
+				restoreSnapshot(before)
 				return
 			}
+			remember(before)
 		}
 		message(fmt.Sprintf("恢复了 %d 个名称。写入前可以继续检查。", count))
 	})
@@ -686,7 +701,18 @@ func burn() {
 				return e
 			}
 		}
-		f, e := os.CreateTemp("", "discforge-*")
+		if d, ok := reader.(*mmc.Drive); ok {
+			if e := d.CheckRecordingMode(s); e != nil {
+				return e
+			}
+		} else {
+			return fmt.Errorf("请重新读取目标光驱")
+		}
+		cache, e := storage.StageDir()
+		if e != nil {
+			return e
+		}
+		f, e := os.CreateTemp(cache, "discforge-*")
 		if e != nil {
 			return e
 		}
@@ -695,6 +721,9 @@ func burn() {
 		post("生成刻录数据并校验…")
 		recording, e := s.PrepareRecording(vol, f, final)
 		if e != nil {
+			return e
+		}
+		if e = releaseForDevice(p); e != nil {
 			return e
 		}
 		released = true

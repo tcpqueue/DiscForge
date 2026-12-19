@@ -1,8 +1,10 @@
 package disc
 
 import (
+	"discforge/internal/storage"
 	"io"
 	"os"
+	"path/filepath"
 )
 
 // MasterUDF creates a closed physical-partition image suitable for read-only
@@ -10,6 +12,7 @@ import (
 func (v *Volume) MasterUDF(path string) (err error) {
 	defer caught(&err)
 	need(v.Format == "UDF", "请选择 UDF")
+	check(storage.NewPath(path))
 	rev := v.UDFRevision()
 	need(knownRevision(rev), "无法按此原始 UDF 版本另存，请先转存到新项目")
 	c := v.Clone()
@@ -22,6 +25,20 @@ func (v *Volume) MasterUDF(path string) (err error) {
 	if rev < 0x200 {
 		return c.Save(path)
 	}
+	size, e := c.EstimateTrack(0, maxUDFImageBlocks, 16)
+	check(e)
+	// A metadata image duplicates descriptors and directory blocks.
+	// The VAT layout already includes the first set and trailing anchors.
+	if rev >= 0x250 {
+		var payload int64
+		c.Root.Walk(func(n *Node) {
+			if n.needsData() {
+				payload += int64(blocks(n.Size)) * B
+			}
+		})
+		size += size - payload + 96*B
+	}
+	check(storage.Check(filepath.Dir(path), size))
 	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0644)
 	check(e)
 	ok := false
@@ -31,7 +48,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 			os.Remove(path)
 		}
 	}()
-	check(c.Build(f, 0, maxUDFImageBlocks))
+	c.layout(f, 0, maxUDFImageBlocks)
 	c.Progress.Stage("正在整理只读 UDF 目录")
 	st, e := f.Stat()
 	check(e)
@@ -43,6 +60,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 		c.masterMetadata(f, vatVol.v.mapping)
 		check(f.Close())
 		ok = true
+		check(storage.SyncDir(filepath.Dir(path)))
 		return nil
 	}
 	m := vatVol.v.mapping
@@ -129,6 +147,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 	verifyTree(c.Root, qv, io.ReaderAt(f), c.Progress)
 	check(f.Close())
 	ok = true
+	check(storage.SyncDir(filepath.Dir(path)))
 	return
 }
 func minsize(a, b int) int {

@@ -3,16 +3,20 @@
 package main
 
 import (
+	"context"
 	"discforge/disc"
 	"discforge/mmc"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strconv"
 	"syscall"
 )
 
-func run() error {
+func run() (err error) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGPIPE)
+	defer stop()
 	if os.Geteuid() != 0 || len(os.Args) != 2 {
 		return fmt.Errorf("需要系统授权与一个光驱编号")
 	}
@@ -33,7 +37,9 @@ func run() error {
 	if st.Mode&syscall.S_IFMT != syscall.S_IFBLK || st.Rdev != uint64(11<<8|n) {
 		return fmt.Errorf("只允许系统光驱")
 	}
-	d.Ready()
+	if e = d.Ready(); e != nil {
+		return e
+	}
 	s, e := d.Probe()
 	if e != nil {
 		return e
@@ -56,13 +62,31 @@ func run() error {
 	}
 	defer os.Remove(dir)
 	flags := uintptr(syscall.MS_RDONLY | syscall.MS_NODEV | syscall.MS_NOSUID | syscall.MS_NOEXEC)
+	if e = ctx.Err(); e != nil {
+		return e
+	}
 	if e = syscall.Mount(dev, dir, "udf", flags, fmt.Sprintf("bs=2048,session=%d,iocharset=utf8", lba)); e != nil {
 		return e
 	}
-	defer syscall.Unmount(dir, syscall.MNT_DETACH)
-	fmt.Println(dir)
-	_, e = io.Copy(io.Discard, os.Stdin)
-	return e
+	defer func() {
+		if x := syscall.Unmount(dir, syscall.MNT_DETACH); x != nil && x != syscall.EINVAL && x != syscall.ENOENT {
+			err = x
+		}
+	}()
+	if e = d.Close(); e != nil {
+		return e
+	}
+	if _, e = fmt.Println(dir); e != nil {
+		return e
+	}
+	done := make(chan error, 1)
+	go func() { _, x := io.Copy(io.Discard, os.Stdin); done <- x }()
+	select {
+	case <-ctx.Done():
+		return nil
+	case x := <-done:
+		return x
+	}
 }
 func main() {
 	if e := run(); e != nil {

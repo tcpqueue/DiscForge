@@ -33,7 +33,7 @@ func reportProgress(stage string, done, total int64) {
 	pendingProgress.Unlock()
 }
 
-func exportMeter(nodes []*disc.Node) *disc.Meter {
+func exportBytes(nodes []*disc.Node) int64 {
 	var total int64
 	for _, node := range nodes {
 		node.Walk(func(n *disc.Node) {
@@ -42,7 +42,10 @@ func exportMeter(nodes []*disc.Node) *disc.Meter {
 			}
 		})
 	}
-	return disc.Progress(reportProgress).Start("正在读取并导出文件", total)
+	return total
+}
+func exportMeter(nodes []*disc.Node) *disc.Meter {
+	return disc.Progress(reportProgress).Start("正在读取并导出文件", exportBytes(nodes))
 }
 
 func taskControls(active bool) {

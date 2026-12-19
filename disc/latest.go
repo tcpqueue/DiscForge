@@ -91,6 +91,9 @@ func (v *Volume) FormatName() string {
 // Recheck the actual last session immediately before preparing a mixed
 // disc. Neither an arbitrary historical view nor a mounted merge qualifies.
 func (v *Volume) CheckMedium(starts []int, end int, recorded func(int, int) (int, error)) error {
+	if v.HasVAT() && end != v.End {
+		return fmt.Errorf("VAT 记录末尾已变化，请重新读取")
+	}
 	if v.MasteredSession() && (end != v.End || len(starts) == 0 || v.Start != starts[len(starts)-1]) {
 		return fmt.Errorf("当前目录不是最新的完整会话")
 	}
@@ -109,7 +112,7 @@ func (v *Volume) CheckMedium(starts []int, end int, recorded func(int, int) (int
 		if e != nil {
 			return e
 		}
-		if q.historyTrack != v.historyTrack || q.Format != v.Format || q.Start != v.Start || q.FormatName() != v.FormatName() || !q.Writable() {
+		if q.historyTrack != v.historyTrack || q.Format != v.Format || q.Start != v.Start || q.UDFRevision() != v.UDFRevision() || q.HasVAT() != v.HasVAT() || q.MasteredSession() != v.MasteredSession() || !q.Writable() {
 			return fmt.Errorf("末次文件系统不明确，已停止写入")
 		}
 	} else if (v.Format == "ISO" && !iso) || (v.Format == "UDF" && !udf) {

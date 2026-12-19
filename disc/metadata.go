@@ -13,11 +13,12 @@ func (v *vat) readMetadata(r io.ReaderAt, l, d []byte, mirror bool) {
 	v.metadata, v.protected, v.plain, v.unsupported = true, true, true, true
 	unit, align := u(l, 498), h(l, 502)
 	need(unit > 0 && unit%32 == 0 && align > 0 && unit%align == 0 && u(l, 486) != u(l, 490), "元数据分区参数无效")
-	need(u(l, 486) < v.limit && v.base+u(l, 486) < v.recordedEnd, "元数据文件位置超出记录区")
+
 	file, kind := u(l, 486), byte(250)
 	if mirror {
 		file, kind = u(l, 490), 251
 	}
+	need(file >= 0 && file < v.limit && file < v.recordedEnd-v.base, "元数据文件位置超出记录区")
 	b := v.entry(r, file, 0)
 	need(b[27] == kind && h(b, 34)&7 == 0, "元数据文件类型或分配方式不受支持")
 	head := 176
@@ -122,7 +123,7 @@ func (v *Volume) masterMetadata(f *os.File, m []int) {
 		s(l, 482, 1)
 		w(l, 486, 0)
 		w(l, 490, last)
-		w(l, 494, 0xffffffff)
+		w(l, 494, -1)
 		w(l, 498, 32)
 		s(l, 502, 16)
 		l[504] = 1

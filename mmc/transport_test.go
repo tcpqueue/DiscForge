@@ -59,6 +59,7 @@ func TestSpeedFallback(t *testing.T) {
 		{"unsupported", 4, 2, fixed, true, true},
 		{"descriptor", 8, 2, []byte{0x72, 5, 0x24, 0, 0, 0, 0, 0}, true, true},
 		{"maximum", -2, 2, fixed, true, true},
+		{"parameter", 4, 2, []byte{0x72, 5, 0x26, 1, 0, 0, 0, 0}, true, true},
 		{"rate-overflow", 16, 2, fixed, false, false},
 		{"truncated", 4, 2, fixed[:13], false, false},
 		{"busy", 4, 8, fixed, false, false},

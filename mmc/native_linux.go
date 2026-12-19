@@ -23,7 +23,7 @@ func checkedDrive(f *os.File, p string, write bool) (*Drive, error) {
 		f.Close()
 		return nil, fmt.Errorf("设备不是系统光驱")
 	}
-	return &Drive{File: f, Path: p, write: write}, nil
+	return (&Drive{File: f, Path: p, write: write}).protectTray()
 }
 func Drives() []string {
 	paths, _ := filepath.Glob("/dev/sr[0-9]*")
@@ -73,7 +73,7 @@ type sg struct {
 
 func (d *Drive) send(c, b []byte, out bool) error {
 	var sense [64]byte
-	q := sg{ID: 'S', Direction: -1, Len: byte(len(c)), Max: 64, Size: uint32(len(b)), Command: &c[0], Sense: &sense[0], Timeout: 300000}
+	q := sg{ID: 'S', Direction: -1, Len: byte(len(c)), Max: 64, Size: uint32(len(b)), Command: &c[0], Sense: &sense[0], Timeout: commandTimeout(c[0]) * 1000}
 	if len(b) > 0 {
 		q.Data = &b[0]
 		q.Direction = -3
@@ -92,7 +92,9 @@ func (d *Drive) send(c, b []byte, out bool) error {
 		return fmt.Errorf("光驱命令 %02X 传输失败，主机 %04x，驱动 %04x", c[0], q.Host, q.Driver)
 	}
 	if q.Status != 0 || q.Driver != 0 {
-		return commandFailure(c[0], q.Status, sense[:q.Written])
+		if e := commandFailure(c[0], q.Status, sense[:q.Written]); e != nil {
+			return e
+		}
 	}
 	return checkTransfer(c[0], b, len(b)-int(q.Residual), out)
 }

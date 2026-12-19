@@ -61,7 +61,9 @@ func importMounted(p string) {
 			}
 			q = vol.Clone()
 			q.R = d
-			q.MergeOther(src)
+			if err := q.MergeOther(src); err != nil {
+				return err
+			}
 			q.Partial = false
 		} else {
 			q = src

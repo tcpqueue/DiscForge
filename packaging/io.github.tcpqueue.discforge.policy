@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<policyconfig>
+ <vendor>DiscForge</vendor>
+ <vendor_url>https://github.com/tcpqueue/DiscForge</vendor_url>
+ <action id="io.github.tcpqueue.discforge.mount-udf">
+  <description>Mount a UDF optical session read-only</description>
+  <description xml:lang="zh_CN">只读挂载 UDF 光盘会话</description>
+  <message>Administrator authentication is required to mount the UDF session read-only.</message>
+  <message xml:lang="zh_CN">映刻需要管理员授权才能以只读方式挂载 UDF 光盘会话。</message>
+  <defaults>
+   <allow_any>no</allow_any>
+   <allow_inactive>no</allow_inactive>
+   <allow_active>auth_admin</allow_active>
+  </defaults>
+  <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/discforge/udfmount</annotate>
+ </action>
+</policyconfig>

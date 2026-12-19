@@ -54,9 +54,9 @@ func caught(e *error) {
 		*e = fmt.Errorf("%v", x)
 	}
 }
-func blocks(n int) int { return (n + B - 1) / B }
+func blocks(n int) int { return int((int64(n) + B - 1) / B) }
 func read(r io.ReaderAt, lba, n int) []byte {
-	need(n >= 0 && n <= 32<<20 && lba >= 0 && lba < 1<<31, "目录或扇区越界")
+	need(n >= 0 && n <= 32<<20 && lba >= 0 && int64(lba) < 1<<31, "目录或扇区越界")
 	b := make([]byte, n)
 	got, e := r.ReadAt(b, int64(lba)*B)
 	check(e)
@@ -131,31 +131,42 @@ func valid(a string) bool {
 	}
 	return !(len(q) == 4 && (q[:3] == "COM" || q[:3] == "LPT") && q[3] >= '0' && q[3] <= '9')
 }
-func shorten(a string) string {
-	for len(a) > 255 || len(wide(a)) > 206 {
-		ext := filepath.Ext(a)
-		if len(ext) > 40 || ext == a {
-			ext = ""
-		}
-		r := []rune(strings.TrimSuffix(a, ext))
-		a = string(r[:len(r)-1]) + ext
+
+// Keep the original extension and reserve the collision suffix before truncating.
+func fitName(a, suffix string) string {
+	ext := filepath.Ext(a)
+	if len(ext) > 40 || ext == a {
+		ext = ""
 	}
-	return strings.TrimRight(a, " .")
+	tail := suffix + ext
+	size, units := len(tail), len(wide(tail))
+	var stem strings.Builder
+	for _, r := range strings.TrimSuffix(a, ext) {
+		size += utf8.RuneLen(r)
+		units += 2
+		if r > 0xffff {
+			units += 2
+		}
+		if size > 255 || units > 206 {
+			break
+		}
+		stem.WriteRune(r)
+	}
+	base := stem.String()
+	if suffix == "" && ext == "" {
+		base = strings.TrimRight(base, " .")
+	}
+	if base == "" || !valid(base+tail) {
+		base = "_"
+	}
+	return base + tail
 }
+func shorten(a string) string { return fitName(a, "") }
 func SafeName(parent *Node, a string) string {
 	need(valid(a), "不兼容 Windows 的名称："+a)
 	b := shorten(a)
 	for i := 2; parent.Find(b) != nil; i++ {
-		ext := filepath.Ext(b)
-		if len(ext) > 40 {
-			ext = ""
-		}
-		suffix := fmt.Sprintf(" (%d)", i) + ext
-		base := []rune(strings.TrimSuffix(a, ext))
-		for len(wide(string(base)+suffix)) > 206 || len(string(base)+suffix) > 255 {
-			base = base[:len(base)-1]
-		}
-		b = string(base) + suffix
+		b = fitName(a, fmt.Sprintf(" (%d)", i))
 	}
 	return b
 }
@@ -293,9 +304,12 @@ type writer struct {
 
 func (a *writer) put(b []byte) int {
 	p := a.pos
-	_, e := a.out.Write(b)
-	check(e)
-	a.pad(len(b))
+	if a.out != nil {
+		n, e := a.out.Write(b)
+		check(e)
+		need(n == len(b), "镜像写入不完整")
+		a.pad(len(b))
+	}
 	a.pos += blocks(len(b))
 	return p
 }
@@ -305,16 +319,19 @@ func (a *writer) pad(n int) {
 		check(e)
 	}
 }
+func (n *Node) needsData() bool { return !n.Dir && (n.Source != "" || n.Inline != nil || n.repack) }
 func (a *writer) files(v *Volume) {
 	v.Root.Walk(func(n *Node) {
-		if n.Dir || n.Source == "" && n.Inline == nil && !n.repack {
+		if !n.needsData() {
 			return
 		}
-		hash := sha256.New()
-		dest := a.meter.Track(io.MultiWriter(a.out, hash))
-		check(n.Stream(v.R, dest))
-		n.digest = hash.Sum(nil)
-		a.pad(n.Size)
+		if a.out != nil {
+			hash := sha256.New()
+			dest := a.meter.Track(io.MultiWriter(a.out, hash))
+			check(n.Stream(v.R, dest))
+			n.digest = hash.Sum(nil)
+			a.pad(n.Size)
+		}
 		n.Ext = nil
 		for left := n.Size; left > 0; {
 			l := left
@@ -329,6 +346,23 @@ func (a *writer) files(v *Volume) {
 }
 func (v *Volume) Build(out io.Writer, start, capacity int) (err error) {
 	defer caught(&err)
+	need(out != nil, "没有镜像输出")
+	_, e := v.EstimateTrack(start, capacity, v.trackBlock)
+	check(e)
+	v.layout(out, start, capacity)
+	return nil
+}
+
+// Run the same directory, extent, padding and anchor layout without
+// consuming a payload or mutating the project.
+func (v *Volume) EstimateTrack(start, capacity, block int) (size int64, err error) {
+	defer caught(&err)
+	c := v.Clone()
+	c.Progress = nil
+	c.trackBlock = block
+	return int64(c.layout(nil, start, capacity)-start) * B, nil
+}
+func (v *Volume) layout(out io.Writer, start, capacity int) int {
 	need(v.random == nil, "随机写入 UDF 请使用专用目录更新流程")
 	need(start >= v.End && (start%16 == 0 || v.trackBlock == 1 || v.Format == "ISO"), "写入位置不安全")
 	check(v.ValidateLabel())
@@ -336,7 +370,7 @@ func (v *Volume) Build(out io.Writer, start, capacity int) (err error) {
 	available := capacity - start
 	var total int64
 	v.Root.Walk(func(n *Node) {
-		if !n.Dir && (n.Source != "" || n.Inline != nil || n.repack) {
+		if n.needsData() {
 			need(n.Size >= 0 && int64(n.Size) <= int64(available)*B, "源文件超出剩余容量")
 			available -= blocks(n.Size)
 			if !v.MasteredSession() || n.Source != "" || n.repack {
@@ -364,12 +398,12 @@ func (v *Volume) Build(out io.Writer, start, capacity int) (err error) {
 		}
 	}
 	need(a.pos <= capacity, "光盘空间不足")
-	return
+	return a.pos
 }
 
 func (v *Volume) ValidateLabel() error {
-	if v.Label == "" || len(wide(v.Label)) > 32 || len(v.Label) > 32 || v.Format == "UDF" && len(wide(v.Label)) > 30 || strings.ContainsAny(v.Label, "\x00\r\n") {
-		return fmt.Errorf("卷标需为 1 到 16 个 UTF-16 单元，最多 32 字节。UDF 最多 15 个 UTF-16 单元。")
+	if v.Label == "" || len(wide(v.Label)) > 32 || v.Format != "UDF" && len(v.Label) > 32 || v.Format == "UDF" && len(wide(v.Label)) > 30 || strings.ContainsAny(v.Label, "\x00\r\n") {
+		return fmt.Errorf("卷标不能为空。ISO 最多 16 个 UTF-16 单元且不超过 32 字节，UDF 最多 15 个 UTF-16 单元。")
 	}
 	return nil
 }

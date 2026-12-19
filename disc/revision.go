@@ -56,7 +56,7 @@ func putRevisions(b []byte, rev int) {
 	s(b, 4, rev)
 }
 func (v *vat) writableVAT() bool {
-	if v.plain || v.protected || !knownRevision(v.revision) || v.next < 16 || v.next >= 0xffff0000 {
+	if v.plain || v.protected || !knownRevision(v.revision) || v.next < 16 || int64(v.next) >= 0xffff0000 {
 		return false
 	}
 	if v.revision == 0x150 {

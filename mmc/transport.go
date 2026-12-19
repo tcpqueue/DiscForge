@@ -27,6 +27,8 @@ func passReply(op byte, dst, packet []byte, returned, transfer, offset int, out 
 
 var errNoStreaming = errors.New("光驱不支持此调速命令")
 
+var errUnreadableSector = errors.New("扇区不可读")
+
 func commandFailure(op, status byte, sense []byte) error {
 	var key, asc, ascq byte
 	// Only current sense can identify a rejected SET STREAMING. A deferred
@@ -39,7 +41,18 @@ func commandFailure(op, status byte, sense []byte) error {
 		return fmt.Errorf("光驱命令 %02X 失败，状态 %02x，感测信息 % x", op, status, sense)
 	}
 	msg := fmt.Sprintf("光驱命令 %02X 失败，状态 %02x，感测 %02x/%02x/%02x", op, status, key, asc, ascq)
-	if op == 0xb6 && status == 2 && key == 5 && ascq == 0 && (asc == 0x20 || asc == 0x24 || asc == 0x26) {
+	// A recovered sector read is usable only after the native transport
+	// also verifies the full transfer. Never ignore a deferred or write error.
+	if op == 0x28 && status == 2 && key == 1 {
+		return nil
+	}
+	if op == 0x28 && status == 2 && (key == 3 && asc == 0x11 || key == 5 && asc == 0x21) {
+		return fmt.Errorf("%s：%w", msg, errUnreadableSector)
+	}
+	if op == 0 && status == 2 && key == 2 && asc == 4 && (ascq == 1 || ascq == 4 || ascq == 7 || ascq == 8) {
+		return waitSense(sense, msg)
+	}
+	if op == 0xb6 && status == 2 && key == 5 && (ascq == 0 && (asc == 0x20 || asc == 0x24 || asc == 0x26) || asc == 0x26 && ascq == 1) {
 		return fmt.Errorf("%s：%w", msg, errNoStreaming)
 	}
 	return errors.New(msg)

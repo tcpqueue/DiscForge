@@ -2,6 +2,7 @@ package main
 
 import (
 	"discforge/disc"
+	"discforge/internal/storage"
 	"discforge/mmc"
 	"fmt"
 	"io"
@@ -86,6 +87,20 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 	if st.Size() != int64(v.End)*disc.B {
 		return "", fmt.Errorf("镜像包含额外数据，请另存到新文件")
 	}
+	start := (v.End + 15) &^ 15
+	delta, e := v.EstimateTrack(start, 2147483647, 16)
+	if e != nil {
+		return "", e
+	}
+	peak := int64(start)*disc.B + delta
+	if delta > st.Size() {
+		peak += delta
+	} else {
+		peak += st.Size()
+	}
+	if e = storage.Check(filepath.Dir(p), peak); e != nil {
+		return "", e
+	}
 	dir, e := os.MkdirTemp(filepath.Dir(p), ".discforge-*")
 	if e != nil {
 		return "", e
@@ -120,7 +135,10 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 	if e = check(); e != nil {
 		return "", e
 	}
-	out, e := os.CreateTemp(filepath.Dir(p), filepath.Base(p)+".backup-*.iso")
+	if e = storage.Check(filepath.Dir(p), st.Size()); e != nil {
+		return "", e
+	}
+	out, e := os.CreateTemp(filepath.Dir(p), "DiscForge.backup-*.iso")
 	if e != nil {
 		return "", e
 	}
@@ -135,6 +153,9 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 	if e != nil {
 		os.Remove(backup)
 		return "", e
+	}
+	if e = storage.SyncDir(filepath.Dir(p)); e != nil {
+		return backup, e
 	}
 	if e = check(); e != nil {
 		return backup, e
@@ -160,8 +181,8 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 	if e != nil {
 		return backup, e
 	}
-	if e = os.Rename(tmp, p); e != nil {
-		return backup, fmt.Errorf("未能替换镜像。备份 %s。%w", backup, e)
+	if e = storage.Replace(tmp, p); e != nil {
+		return backup, fmt.Errorf("替换或同步镜像未完成，请检查原文件：%w", e)
 	}
 	return backup, nil
 }
@@ -170,10 +191,13 @@ func updateImage() {
 	var backup string
 	var q *disc.Volume
 	var f *imageSource
-	task("生成新会话、验证目录并备份原镜像…", func() error {
+	taskWithFailure("生成新会话、验证目录并备份原镜像…", func() error {
 		var e error
 		backup, e = appendImage(vol, p)
 		if e != nil {
+			if backup != "" {
+				return fmt.Errorf("%w\n原文件已备份到 %s", e, backup)
+			}
 			return e
 		}
 		q, f, e = loadImage(p)
@@ -185,5 +209,11 @@ func updateImage() {
 		replace(q, f, "", "镜像   "+p, mmc.Status{})
 		imagePath = p
 		notify("追加完成，原镜像备份至 " + backup)
+	}, func() {
+		if r, ok := vol.R.(*imageSource); ok && backup != "" && r.Name() == backup {
+			imagePath = backup
+			sourceName = "镜像备份   " + backup
+			refresh()
+		}
 	})
 }

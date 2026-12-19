@@ -48,7 +48,7 @@ func readSequence(r io.ReaderAt, anchor []byte, off, start, end int) (l, d []byt
 // Use only the current session and its exact recorded end. In particular,
 // a damaged final VAT never authorizes walking backwards to an older one.
 func openUDFAt(r io.ReaderAt, start, end int, latest bool) (*Volume, error) {
-	if start < 0 || start >= 1<<31 || end <= start+256 || end >= 1<<31 {
+	if start < 0 || int64(start) >= 1<<31 || int64(end) <= int64(start)+256 || int64(end) >= 1<<31 {
 		return nil, fmt.Errorf("UDF 记录范围异常")
 	}
 	a, e := anchorAt(r, start+256, start, end)
@@ -71,28 +71,41 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (*Volume, error) {
 			return nil, fmt.Errorf("找不到有效的 UDF 锚点：%w", e)
 		}
 	}
+	openTree := func(l, d []byte) (*Volume, error) {
+		v, err := readUDFTree(r, start, end, latest, l, d, false)
+		if err == nil || u(l, 268) != 2 || string(l[451:474]) != "*UDF Metadata Partition" || l[504]&1 == 0 {
+			return v, err
+		}
+		// Discard the entire failed tree before trying an intact mirror.
+		recovered = true
+		mirror, x := readUDFTree(r, start, end, latest, l, d, true)
+		if x != nil {
+			return nil, fmt.Errorf("UDF 元数据：%v，镜像副本：%w", err, x)
+		}
+		return mirror, nil
+	}
+	var v *Volume
 	l, d, e := readSequence(r, a, 16, start, end)
-	if e != nil {
-		mainErr := e
-		l, d, e = readSequence(r, a, 24, start, end)
-		if e != nil {
-			return nil, fmt.Errorf("UDF 主卷描述符：%v，备用描述符：%w", mainErr, e)
-		}
-		recovered = true
-	}
-	v, e := readUDFTree(r, start, end, latest, l, d, false)
-	if e != nil && u(l, 268) == 2 && string(l[451:474]) == "*UDF Metadata Partition" && l[504]&1 != 0 {
-		// Reopen from a single intact copy. Do not splice directory nodes
-		// from different generations, and do not retain partially read entries.
-		primary := e
-		v, e = readUDFTree(r, start, end, latest, l, d, true)
-		if e != nil {
-			return nil, fmt.Errorf("UDF 元数据：%v，镜像副本：%w", primary, e)
-		}
-		recovered = true
+	primaryValid := e == nil
+	if primaryValid {
+		v, e = openTree(l, d)
 	}
 	if e != nil {
-		return nil, e
+		rL, rD, x := readSequence(r, a, 24, start, end)
+		if x == nil && primaryValid {
+			// Match the same partition, generation, volume and map, allowing
+			// only the FSD and metadata file locations to differ.
+			if !bytes.Equal(d[16:512], rD[16:512]) || !bytes.Equal(l[16:252], rL[16:252]) || !bytes.Equal(l[256:486], rL[256:486]) || !bytes.Equal(l[494:510], rL[494:510]) {
+				return nil, fmt.Errorf("备用描述符与主卷不一致：%w", e)
+			}
+		}
+		if x == nil {
+			v, x = openTree(rL, rD)
+		}
+		if x != nil {
+			return nil, fmt.Errorf("UDF 主目录：%v，备用目录：%w", e, x)
+		}
+		recovered = true
 	}
 	// A VAT is confirmed by the final ICB. A physical partition needs
 	// both trailing anchors to agree when the primary was lost.

@@ -136,7 +136,23 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 	if e := v.PrepareTrack(f, s.Next, s.Next+s.Free, s.block()); e != nil {
 		return nil, e
 	}
+	if s.Random() && s.Next > 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		r.digest, err = trackDigest(f, info.Size())
+		if err != nil {
+			return nil, err
+		}
+	}
 	return r.prepared()
+}
+func trackDigest(f *os.File, size int64) (digest [32]byte, err error) {
+	h := sha256.New()
+	_, err = io.CopyN(h, io.NewSectionReader(f, 0, size), size)
+	copy(digest[:], h.Sum(nil))
+	return
 }
 
 func (d *Drive) WriteRecording(r *Recording, speed int, verify bool, status func(string)) error {
@@ -158,14 +174,19 @@ func (d *Drive) WriteRecording(r *Recording, speed int, verify bool, status func
 	if r.plan != nil {
 		return d.writeRandomUDF(r, speed, status)
 	}
-	if r.target.Profile == 0x41 {
+	return d.burnVerified(r.target, r.stage, r.final, speed, verify, status, &r.digest)
+}
+
+// Check before staging an image and again on the exclusive handle.
+func (d *Drive) CheckRecordingMode(s Status) error {
+	if s.Profile == 0x41 {
 		// GET CONFIGURATION with RT=one, feature 0038 (BD pseudo-overwrite).
 		b, e := d.get(0x46, 2, 0x38<<16, 12)
 		if e != nil || be.Uint16(b[6:]) != 0x41 || !(be.Uint32(b) == 4 || be.Uint32(b) >= 8 && be.Uint16(b[8:]) == 0x38 && b[10]&1 == 0) {
 			return fmt.Errorf("仅支持能确认未启用伪覆写的 BD-R SRM 光盘")
 		}
 	}
-	return d.BurnVerified(r.target, r.stage, r.final, speed, verify, status)
+	return nil
 }
 
 func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) error {
@@ -192,6 +213,9 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 	}
 	if p.Capacity != s.Total || p.Revision != r.revision || p.End > disc.RandomLimit(s.Total) || count < 96 || count%32 != 0 || fi.Size() != int64(count)*B {
 		return fmt.Errorf("可擦写盘目录或数据长度不符")
+	}
+	if d.maxTransfer > 0 && d.maxTransfer < s.block()*B {
+		return fmt.Errorf("光驱单次传输上限不足以写入完整记录块")
 	}
 	if e = d.setup(s, false, speed); e != nil {
 		return e

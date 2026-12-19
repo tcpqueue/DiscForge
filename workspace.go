@@ -246,6 +246,9 @@ func ejectDrive() {
 		return
 	}
 	task("正在弹出光盘…", func() error {
+		if err := releaseForDevice(p); err != nil {
+			return err
+		}
 		d, e := mmc.Open(p, false)
 		if e != nil {
 			return e
@@ -418,6 +421,18 @@ func buildUI() {
 			// Changing the output must not discard the loaded source.
 		} else if offlineSource != "" || !dirtyProject() || canAttachDisc() {
 			readDrive()
+		} else if pick() != dev {
+			sel := len(known) + 1
+			for i, name := range known {
+				if name == dev {
+					sel = i + 1
+					break
+				}
+			}
+			updatingDrives = true
+			drive.SetAttribute("VALUE", sel)
+			updatingDrives = false
+			notify("当前有未保存的修改，请先保存再切换光驱。")
 		}
 		updatePrimary()
 		return iup.DEFAULT
@@ -484,7 +499,7 @@ func updateWorkspace(count, total, pending int) {
 	}
 	heading.SetAttribute("TITLE", navTitle[mode])
 	has := listVisible()
-	ui := has && (len(stack) > 1 || len(rows) > 0)
+	ui := has && (len(stack) > 1 || len(rows) > 0 || len(historyEdits) > 0)
 	visible(bottomLine, has)
 	visible(bottomPanel, has)
 	visible(toolsRow, ui)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"discforge/disc"
+	"discforge/internal/storage"
 	"encoding/binary"
 	"fmt"
 	"github.com/gen2brain/iup-go/iup"
@@ -40,26 +41,22 @@ func dragFile() []byte {
 		}()
 		dir, err = stageDrag(nodes)
 	}()
-	next := time.Now()
+	ticker := time.NewTicker(32 * time.Millisecond)
+	defer ticker.Stop()
 wait:
 	for {
 		select {
 		case e := <-result:
-			if dir != "" {
-				staged = append(staged, dir)
-			}
+
 			if e != nil {
 				notify(e.Error())
 				return nil
 			}
+			staged = append(staged, dir)
 			break wait
-		default:
-			if time.Now().After(next) {
-				updateActivity()
-				next = time.Now().Add(60 * time.Millisecond)
-			}
-			iup.LoopStep()
-			time.Sleep(2 * time.Millisecond)
+		case <-ticker.C:
+			updateActivity()
+			iup.Flush()
 		}
 	}
 	notify("已准备好拖出的文件")
@@ -86,15 +83,29 @@ func stageDrag(nodes []*disc.Node) (string, error) {
 	if err := ensureSource(); err != nil {
 		return "", err
 	}
-	dir, err := os.MkdirTemp("", "discforge-drag-*")
+	base, err := storage.StageDir()
 	if err != nil {
 		return "", err
 	}
+	if err = storage.Check(base, exportBytes(nodes)); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(base, "discforge-drag-*")
+	if err != nil {
+		return "", err
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			os.RemoveAll(dir)
+		}
+	}()
 	meter := exportMeter(nodes)
 	for _, n := range nodes {
 		if err = n.ExportTo(vol.R, dir, meter); err != nil {
-			return dir, err
+			return "", err
 		}
 	}
+	complete = true
 	return dir, nil
 }

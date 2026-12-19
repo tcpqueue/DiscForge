@@ -14,6 +14,7 @@ func both(b []byte, i, n int) { w(b, i, n); be.PutUint32(b[i+4:], uint32(n)) }
 func dual(b []byte, i, n int) { s(b, i, n); be.PutUint16(b[i+2:], uint16(n)) }
 
 type tree struct {
+	planned        map[*Node][]Extent
 	j              bool
 	dirs           []*Node
 	idx, loc, size map[*Node]int
@@ -138,6 +139,9 @@ func (t *tree) dir(d *Node) []byte {
 	sort.Slice(kids, func(i, j int) bool { return bytes.Compare(t.name(kids[i]), t.name(kids[j])) < 0 })
 	for _, k := range kids {
 		xs := k.Ext
+		if x, ok := t.planned[k]; ok {
+			xs = x
+		}
 		if len(xs) == 0 {
 			xs = []Extent{{}}
 		}
@@ -192,16 +196,22 @@ func (a *writer) iso(v *Volume) {
 	start := a.pos
 	pos := start + 19
 	var trees []*tree
+	planned := map[*Node][]Extent{}
 	v.Root.Walk(func(n *Node) {
-		if n.Source != "" && !n.Dir {
-			n.Ext = make([]Extent, (n.Size+0x3ffff7ff)/0x3ffff800)
+		if n.needsData() {
+			planned[n] = make([]Extent, (int64(n.Size)+0x3ffff7ff)/0x3ffff800)
 		}
 	})
 	for _, j := range []bool{false, true} {
-		t := &tree{j: j, dirs: []*Node{v.Root}, idx: map[*Node]int{v.Root: 1}, loc: map[*Node]int{}, size: map[*Node]int{}}
+		t := &tree{planned: planned, j: j, dirs: []*Node{v.Root}, idx: map[*Node]int{v.Root: 1}, loc: map[*Node]int{}, size: map[*Node]int{}}
 		id := 0
 		for i := 0; i < len(t.dirs); i++ {
-			for _, k := range t.dirs[i].Kids {
+			kids := t.dirs[i].Kids
+			if j {
+				kids = append([]*Node(nil), kids...)
+				sort.Slice(kids, func(x, y int) bool { return bytes.Compare(t.name(kids[x]), t.name(kids[y])) < 0 })
+			}
+			for _, k := range kids {
 				if k.Dir {
 					t.dirs = append(t.dirs, k)
 					t.idx[k] = len(t.dirs)
@@ -230,14 +240,14 @@ func (a *writer) iso(v *Volume) {
 	// A dry layout avoids buffering payloads or requiring a seekable burner.
 	end := pos
 	v.Root.Walk(func(n *Node) {
-		if n.Source != "" && !n.Dir {
+		if n.needsData() {
 			left := n.Size
-			for i := range n.Ext {
+			for i := range planned[n] {
 				l := left
 				if l > 0x3ffff800 {
 					l = 0x3ffff800
 				}
-				n.Ext[i] = Extent{end, l}
+				planned[n][i] = Extent{end, l}
 				end += blocks(l)
 				left -= l
 			}
@@ -265,10 +275,10 @@ func (a *writer) iso(v *Volume) {
 	a.files(v)
 	a.put(make([]byte, (end-a.pos)*B))
 }
-func rrInfo(r io.ReaderAt, tail []byte, depth int, budget *int, modified *time.Time) string {
+func rrInfo(r io.ReaderAt, tail []byte, depth int, budget *int, modified *time.Time, end int, nameDone *bool) string {
 	need(depth <= 4, "Rock Ridge 目录引用超深")
 	var a string
-	nameDone := false
+
 	for len(tail) >= 4 {
 		n := int(tail[2])
 		if n < 4 || n > len(tail) {
@@ -276,10 +286,10 @@ func rrInfo(r io.ReaderAt, tail []byte, depth int, budget *int, modified *time.T
 		}
 		switch string(tail[:2]) {
 		case "NM":
-			if !nameDone && n >= 5 && tail[4]&6 == 0 {
+			if !*nameDone && n >= 5 && tail[4]&6 == 0 {
 				need(len(a)+n-5 <= 1024, "Rock Ridge 文件名过长")
 				a += string(tail[5:n])
-				nameDone = tail[4]&1 == 0
+				*nameDone = tail[4]&1 == 0
 			}
 		case "TF":
 			if ts := rrModified(tail[:n]); !ts.IsZero() {
@@ -290,10 +300,9 @@ func rrInfo(r io.ReaderAt, tail []byte, depth int, budget *int, modified *time.T
 				off, size := u(tail, 12), u(tail, 20)
 				*budget -= off + size + 64
 				need(off < B && size > 0 && size <= 65536 && *budget >= 0, "目录延续区异常")
-				extra := rrInfo(r, read(r, u(tail, 4), off+size)[off:], depth+1, budget, modified)
-				if !nameDone {
-					a += extra
-				}
+				lba := u(tail, 4)
+				need(lba >= 0 && lba <= end-blocks(off+size), "目录延续区超出卷范围")
+				a += rrInfo(r, read(r, lba, off+size)[off:], depth+1, budget, modified, end, nameDone)
 				need(len(a) <= 1024, "Rock Ridge 文件名过长")
 			}
 		case "ST":
@@ -334,7 +343,7 @@ func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
 	if v.End <= start {
 		v.End += start
 	}
-	need(v.End >= start+17 && v.End < 1<<31, "ISO 卷长度异常")
+	need(v.End >= start+17 && int64(v.End) < 1<<31, "ISO 卷长度异常")
 	seen := map[int]bool{}
 	budget := 128 << 20
 	var walk func(*Node, int, int, int)
@@ -351,9 +360,11 @@ func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
 				p += B - p%B
 				continue
 			}
+			need(n >= 34 && n <= len(b)-p && n <= B-p%B, "ISO 目录记录长度无效")
 			q := b[p : p+n]
 			p += n
 			z := int(q[32])
+			need(z > 0 && 33+z+(1-z%2) <= n, "ISO 文件名越界")
 			name := q[33 : 33+z]
 			if z == 1 && name[0] < 2 {
 				continue
@@ -363,7 +374,7 @@ func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
 			if j {
 				a = text(name)
 			} else {
-				if long := rrInfo(r, q[33+z+(1-z%2):], 0, &budget, &modified); long != "" {
+				if long := rrInfo(r, q[33+z+(1-z%2):], 0, &budget, &modified, v.End, new(bool)); long != "" {
 					a = long
 				} else {
 					a = strings.TrimSuffix(a, ";1")
