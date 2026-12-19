@@ -3,10 +3,30 @@ package disc
 import (
 	"discforge/internal/storage"
 	"discforge/internal/transfer"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 )
+
+// Standalone discards all old partition identities. Every visible file is
+// streamed again and verified, even if its original extents remain readable.
+func (v *Volume) Standalone() (*Volume, error) {
+	if v == nil || v.Mixed || v.Partial || v.Recovered() || v.Root == nil {
+		return nil, fmt.Errorf("来源不完整或已恢复，请先导出需要保留的文件")
+	}
+	c := v.Clone()
+	c.v, c.random, c.Start, c.End, c.newRevision = nil, nil, 0, 0, v.UDFRevision()
+	c.historyFormat, c.historyEnd, c.historyTrack = "", 0, 0
+	c.detached = true
+	c.Root.Walk(func(n *Node) {
+		n.Original = nil
+		if !n.Dir && n.Source == "" {
+			n.repack = true
+		}
+	})
+	return c, nil
+}
 
 // MasterUDF creates a closed physical-partition image suitable for read-only
 // virtual DVD drives. It is never used for appendable media.

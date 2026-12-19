@@ -19,9 +19,9 @@ func cacheGlyph(key, kind string, n int, c uint32) {
 }
 func installGlyphs() {
 	for _, kind := range []string{"data", "image", "copy", "tool", "log", "add", "folder", "up", "undo", "menu", "eject", "refresh", "options", "export", "delete"} {
-		cacheGlyph("df-"+kind, kind, 18, 0x435067)
+		cacheGlyph("df-"+kind, kind, 18, rgbColor(ink))
 		if kind == "data" || kind == "image" || kind == "copy" {
-			cacheGlyph("on-"+kind, kind, 18, 0xffffff)
+			cacheGlyph("on-"+kind, kind, 18, rgbColor(theme.onBrand))
 		}
 	}
 	for k, col := range map[string]uint32{"dir": 1, "file": 0x95a5b9, "sheet": 0x2aad78, "word": 0x4788ef, "pdf": 0xe96359, "picture": 0x9269d8} {

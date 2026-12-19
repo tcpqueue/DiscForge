@@ -10,17 +10,17 @@ import (
 
 // SHOWIMAGE uses IUP's vertically centred item renderer even for text-only lists.
 func formChoice(h H, width int) H {
-	h.SetAttribute("SHOWIMAGE", "YES").SetAttribute("FGCOLOR", ink)
+	h.SetAttribute("SHOWIMAGE", "YES").SetAttribute("FGCOLOR", ink).SetAttribute("BGCOLOR", paper)
 	return raster(h, width, fieldHeight)
 }
 
 // A native single-line EDIT always draws from the top of its client area.
 // Centre the edit itself, keeping the original IME, caret and selection.
 func formText(h H, width int) H {
-	const border = "146 152 161"
-	h.SetAttributes("BORDER=NO,EXPAND=HORIZONTAL,VISIBLECOLUMNS=1").SetAttribute("FGCOLOR", ink).SetAttribute("BGCOLOR", white)
+	border := theme.border
+	h.SetAttributes("BORDER=NO,EXPAND=HORIZONTAL,VISIBLECOLUMNS=1").SetAttribute("FGCOLOR", ink).SetAttribute("BGCOLOR", paper)
 	inner := scaled(iup.Hbox(h, iup.Space().SetAttribute("EXPAND", "VERTICAL")), "MARGIN=8x0,GAP=0,ALIGNMENT=ACENTER,EXPAND=YES")
-	frame := raster(iup.FlatFrame(inner).SetAttributes("CANFOCUS=NO,EXPAND=NO,FRAMEWIDTH=1,FRAMESPACE=0").SetAttribute("BGCOLOR", white).SetAttribute("FRAMECOLOR", border), width, fieldHeight)
+	frame := raster(iup.FlatFrame(inner).SetAttributes("CANFOCUS=NO,EXPAND=NO,FRAMEWIDTH=1,FRAMESPACE=0").SetAttribute("BGCOLOR", paper).SetAttribute("FRAMECOLOR", border), width, fieldHeight)
 	focus := func(color string) int { frame.SetAttribute("FRAMECOLOR", color); iup.Update(frame); return iup.DEFAULT }
 	h.SetCallback("GETFOCUS_CB", iup.GetFocusFunc(func(H) int { return focus(accent) }))
 	h.SetCallback("KILLFOCUS_CB", iup.KillFocusFunc(func(H) int { return focus(border) }))

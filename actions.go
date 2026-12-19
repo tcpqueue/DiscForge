@@ -30,7 +30,7 @@ func manage() {
 		combined.SetAttributes("FLOATING=YES,VISIBLE=NO")
 	}
 	cancel := action("取消")
-	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("浏览其他轨道"), combined, action("恢复长文件名"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action("擦除 / 格式化可擦写盘"), cancel).SetAttributes(layout("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL"))
+	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("校验、试写与维护…"), action("浏览其他轨道"), combined, action("恢复长文件名"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action("擦除 / 格式化可擦写盘"), cancel).SetAttributes(layout("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL"))
 	dlg = iup.Dialog(box)
 	dialogKeys(dlg, cancel, cancel)
 	dlg.SetAttribute("TITLE", "光驱工具")
@@ -42,6 +42,9 @@ func manage() {
 	}
 	switch result {
 	case "", "取消":
+		return
+	case "校验、试写与维护…":
+		archiveTools()
 		return
 	case "合并查看各格式（只读）":
 		if !resetOK() || p != dev {

@@ -40,7 +40,7 @@ func remember(a snapshot) { edits.Push(a); changed = true }
 func undoEdit()           { moveEdit(false) }
 func redoEdit()           { moveEdit(true) }
 func moveEdit(redo bool) {
-	if busy || mode == copyMode || redo && len(edits.Future) == 0 || !redo && len(edits.Past) == 0 {
+	if busy || redo && len(edits.Future) == 0 || !redo && len(edits.Past) == 0 {
 		return
 	}
 	if a, ok := edits.Move(redo, snapshotNow()); ok {

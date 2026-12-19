@@ -23,7 +23,8 @@ var (
 	activity, sidePanel, moreButton, taskRow, cancelTask H
 	currentRate                                          app.Rate
 	running                                              *app.Task
-	closing                                              bool
+	closing, hiddenWait                                  bool
+	stopRequested                                        time.Time
 	taskID                                               uint64
 	taskStart                                            time.Time
 	current                                              progressState
@@ -66,7 +67,7 @@ func taskControls(active bool) {
 		visible(bar, false)
 		visible(usage, false)
 		visible(capacityRow, false)
-		primary.SetAttribute("TITLE", "任务进行中").SetAttribute("BGCOLOR", "234 237 241").SetAttribute("FGCOLOR", "103 114 130")
+		primary.SetAttribute("TITLE", "任务进行中").SetAttribute("BGCOLOR", theme.disabled).SetAttribute("FGCOLOR", muted)
 		visible(hint, false)
 		files.SetAttribute("CURSOR", "ARROW")
 	}
@@ -93,6 +94,15 @@ func requestStop(closeAfter bool) {
 	if running.Context().Err() != nil {
 		if closeAfter {
 			closing = true
+			if !hiddenWait && time.Since(stopRequested) >= 15*time.Second && running.CanWaitHidden() && modalDepth == 0 {
+				if confirm("系统仍未返回。关闭窗口并在后台等待清理吗？程序会在操作返回后退出。") && resetOK() {
+					hiddenWait = true
+					iup.SetGlobal("LOCKLOOP", "YES")
+					iup.Hide(win)
+				} else {
+					closing = false
+				}
+			}
 		}
 		return
 	}
@@ -111,13 +121,18 @@ func requestStop(closeAfter bool) {
 		notify("任务阶段已变化，请重新确认。")
 		return
 	}
+	stopRequested = time.Now()
 	closing = closeAfter
 	notify("正在停止，请等待当前操作返回…")
 }
 func finishClose() {
 	if closing && !busy {
 		closing = false
-		if resetOK() {
+		if hiddenWait {
+			iup.SetGlobal("LOCKLOOP", "NO")
+			hiddenWait = false
+			iup.ExitLoop()
+		} else if resetOK() {
 			iup.ExitLoop()
 		}
 	}
@@ -195,8 +210,10 @@ func updateActivity() {
 		last = time.Now()
 		footer.SetAttribute("TITLE", "")
 	}
-	if time.Since(last) > 90*time.Second {
-		footer.SetAttribute("FGCOLOR", "190 45 30").SetAttribute("TITLE", "超过 90 秒未更新进度，请检查设备，写入时请勿断电。")
+	if running != nil && running.CanWaitHidden() && time.Since(stopRequested) >= 15*time.Second {
+		footer.SetAttribute("TITLE", "仍在等待系统响应。再次关闭窗口可在后台清理。")
+	} else if time.Since(last) > 90*time.Second {
+		footer.SetAttribute("FGCOLOR", theme.danger).SetAttribute("TITLE", "超过 90 秒未更新进度，请检查设备，写入时请勿断电。")
 	}
 	if running != nil {
 		phase := running.Phase()
@@ -222,7 +239,7 @@ func paintProgress(h H, _, _ float64) int {
 	iup.DrawBegin(h)
 	defer iup.DrawEnd(h)
 	w, height := iup.DrawGetSize(h)
-	box(h, 0, 0, w, height, white)
+	box(h, 0, 0, w, height, paper)
 	if !busy || w < 1 {
 		return iup.DEFAULT
 	}

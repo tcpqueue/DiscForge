@@ -7,16 +7,6 @@ import (
 	"strings"
 )
 
-const (
-	white    = "255 255 255"
-	ink      = "34 43 56"
-	muted    = "103 114 130"
-	accent   = "46 126 240"
-	sidebar  = "243 245 248"
-	edge     = "229 233 239"
-	blueText = "33 105 209"
-)
-
 type tableEntry struct {
 	icon    string
 	cells   [4]string
@@ -84,9 +74,9 @@ func dropZone() (int, int, int, int) {
 }
 func drawEmpty(h H) {
 	x, y, w, t := dropZone()
-	c, bg := "199 207 219", "244 246 249"
+	c, bg := theme.border, sidebar
 	if insideDrop {
-		c, bg = accent, "233 242 255"
+		c, bg = accent, theme.hover
 	}
 	for i := px(4); i < w-px(4); i += px(8) {
 		box(h, x+i, y, px(5), px(1), c)
@@ -138,7 +128,7 @@ func paintTable(h H, _, _ float64) int {
 	defer iup.DrawEnd(h)
 	viewW, viewH = iup.DrawGetSize(h)
 	w := viewW
-	box(h, 0, 0, w, viewH, white)
+	box(h, 0, 0, w, viewH, paper)
 	if empty() && busy {
 		h.SetAttribute("DRAWTEXTALIGNMENT", "ACENTER")
 		caption(h, current.stage, 0, viewH/2-px(12), w, px(24), muted)
@@ -150,7 +140,7 @@ func paintTable(h H, _, _ float64) int {
 		return iup.DEFAULT
 	}
 	xs := listOffsets(w)
-	box(h, 0, 0, w, headH, "247 248 250")
+	box(h, 0, 0, w, headH, sidebar)
 	box(h, 0, headH-1, w, 1, edge)
 	for i, s := range []string{"名称", "大小", "修改时间", "状态"} {
 		caption(h, s, xs[i]+px(11), px(6), xs[i+1]-xs[i]-px(14), px(22), muted)
@@ -173,9 +163,9 @@ func paintTable(h H, _, _ float64) int {
 		}
 		row := entries[i]
 		if selection[i] {
-			box(h, 0, y, w, itemH, "224 238 255")
+			box(h, 0, y, w, itemH, theme.selected)
 		} else if i == hover {
-			box(h, 0, y, w, itemH, "244 248 253")
+			box(h, 0, y, w, itemH, theme.hover)
 		}
 		iup.DrawImage(h, row.icon, px(11), y+px(9), px(19), px(19))
 		for j, t := range row.cells {
@@ -187,7 +177,8 @@ func paintTable(h H, _, _ float64) int {
 			if j == 3 && row.pending {
 				c = blueText
 			}
-			caption(h, t, left, y+px(8), xs[j+1]-left-px(6), px(23), c)
+			if selection[i]&&theme.contrast{c=theme.onBrand}
+caption(h,t,left, y+px(8), xs[j+1]-left-px(6), px(23), c)
 		}
 	}
 	return iup.DEFAULT
@@ -434,7 +425,7 @@ func listKey(h H, c int) int {
 	return iup.IGNORE
 }
 func fileView() H {
-	h := iup.Canvas().SetAttributes("EXPAND=YES,BORDER=NO,SCROLLBAR=VERTICAL,YAUTOHIDE=YES,CANFOCUS=YES,DRAWTEXTELLIPSIS=YES,DRAWTEXTCLIP=YES,DRAWTEXTALIGNMENT=ALEFT").SetAttribute("BGCOLOR", white)
+	h := iup.Canvas().SetAttributes("EXPAND=YES,BORDER=NO,SCROLLBAR=VERTICAL,YAUTOHIDE=YES,CANFOCUS=YES,DRAWTEXTELLIPSIS=YES,DRAWTEXTCLIP=YES,DRAWTEXTALIGNMENT=ALEFT").SetAttribute("BGCOLOR", paper)
 	h.SetCallback("ACTION", iup.CanvasActionFunc(paintTable))
 	h.SetCallback("RESIZE_CB", iup.ResizeFunc(func(_ H, w, t int) int { viewW, viewH = w, t; fitTable(); return iup.DEFAULT }))
 	h.SetCallback("SCROLL_CB", iup.ScrollFunc(func(_ H, _ int, _, y float64) int { scrollTo(int(y + .5)); return iup.DEFAULT }))

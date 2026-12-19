@@ -178,7 +178,7 @@ func (d *Drive) WriteRecording(r *Recording, speed int, verify bool, status func
 	if r.plan != nil {
 		return d.writeRandomUDF(r, speed, status)
 	}
-	return d.burnVerified(r.target, r.stage, r.final, speed, verify, status, &r.digest)
+	return d.burnVerified(r.target, r.stage, r.final, speed, verify, status, &r.digest, nil)
 }
 
 // Check before staging an image and again on the exclusive handle.

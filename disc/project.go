@@ -218,7 +218,7 @@ func LoadProject(ctx context.Context, path string, p Progress) (v *Volume, err e
 		need(k.Size >= 0 && int64(k.Size) <= end-off && len(k.SHA256) == 64, "草稿文件范围无效")
 		n.draft = &draftPart{off: off}
 		n.Source = path
-		n.sourceInfo = st
+		n.sourceInfo = info
 		_, e = hex.Decode(n.draft.sum[:], []byte(k.SHA256))
 		check(e)
 		check(n.copyPart(ctx, f, m.Track(io.Discard)))

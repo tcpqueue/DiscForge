@@ -38,7 +38,7 @@ func visible(h H, on bool) {
 }
 func enable(h H, on bool) { h.SetAttribute("ACTIVE", yn(on)) }
 func textLabel(s string) H {
-	return iup.Label(s).SetAttributes("ELLIPSIS=YES,ALIGNMENT=ALEFT:ACENTER").SetAttribute("FGCOLOR", ink).SetAttribute("BGCOLOR", white)
+	return iup.Label(s).SetAttributes("ELLIPSIS=YES,ALIGNMENT=ALEFT:ACENTER").SetAttribute("FGCOLOR", ink).SetAttribute("BGCOLOR", paper)
 }
 func secondary(s string) H { return textLabel(s).SetAttribute("FGCOLOR", muted) }
 func tint(parent H, c string) H {
@@ -50,7 +50,7 @@ var stopAction iup.FlatActionFunc
 
 func flat(s, icon, tip string, f func()) H {
 	b := scaled(iup.FlatButton(s), "BORDERWIDTH=0,PADDING=8x5,SPACING=6,FOCUSFEEDBACK=YES,ALIGNMENT=ACENTER:ACENTER")
-	b.SetAttribute("BGCOLOR", white).SetAttribute("FGCOLOR", ink).SetAttribute("HLCOLOR", "238 242 247").SetAttribute("PSCOLOR", "224 232 243")
+	b.SetAttribute("BGCOLOR", paper).SetAttribute("FGCOLOR", ink).SetAttribute("HLCOLOR", theme.hover).SetAttribute("PSCOLOR", theme.pressed)
 	if icon != "" {
 		b.SetAttribute("IMAGE", "df-"+icon)
 	}
@@ -87,7 +87,7 @@ func sidebarUI() H {
 	brandText = name
 	brand := scaled(row(spacer(6, 0), logo, name), "GAP=9")
 	side := func(s, icon string, f func()) H {
-		return scaled(flat(s, icon, "", f), "RASTERSIZE=160x40,ALIGNMENT=ALEFT:ACENTER,PADDING=14x5,SPACING=11").SetAttribute("BGCOLOR", sidebar).SetAttribute("HLCOLOR", "228 233 240")
+		return scaled(flat(s, icon, "", f), "RASTERSIZE=160x40,ALIGNMENT=ALEFT:ACENTER,PADDING=14x5,SPACING=11").SetAttribute("BGCOLOR", sidebar).SetAttribute("HLCOLOR", theme.hover)
 	}
 	for i := range nav {
 		j := i
@@ -213,7 +213,7 @@ func projectMenu() {
 	if len(vol.Root.Kids) > 0 {
 		list = append(list, command{}, command{"全选", selectAll}, command{"导出全部…", func() { export(true, false) }}, command{"转存到新盘…", func() { export(true, true) }})
 	}
-	list = append(list, command{}, command{"项目信息", diagnose}, command{"刻录设置…", configure}, command{"关于映刻", about})
+	list = append(list, command{}, command{"校验、试写与维护…", archiveTools}, command{"项目信息", diagnose}, command{"刻录设置…", configure}, command{"关于映刻", about})
 	menu(list...)
 }
 
@@ -358,6 +358,10 @@ func primaryAction() {
 			readDrive()
 			return
 		}
+		if copyTo.GetInt("VALUE") == 3 {
+			copyDrive()
+			return
+		}
 		transfer := copyTo.GetInt("VALUE") == 2
 		export(transfer || len(selectedNodes()) == 0, transfer)
 	default:
@@ -385,11 +389,11 @@ func bottomUI() H {
 	imageName = iup.Text().SetAttribute("READONLY", "YES")
 	imageBox = formRow(formText(imageName, source), raster(flat("浏览…", "", "打开已有镜像文件", chooseImage), actions, fieldHeight))
 	formatBox = formRow(fieldTitle("光盘名称"), formText(label, name), formChoice(format, kind))
-	copyTo = formChoice(combo("电脑文件夹", "新光盘（先转存）"), name+gap+kind)
+	copyTo = formChoice(combo("电脑文件夹", "新光盘（先转存）", "另一台光驱（直接复制）"), name+gap+kind)
 	copyTo.SetCallback("VALUECHANGED_CB", iup.ValueChangedFunc(func(H) int { updatePrimary(); return iup.DEFAULT }))
 	copyBox = formRow(fieldTitle("复制到"), copyTo)
 	settings = raster(flat("设置", "options", "刻录速度、封盘、校验与弹出", configure), 110, fieldHeight)
-	primary = scaled(flat("开始刻录", "", "", primaryAction), "RASTERSIZE=110x34,FONTSTYLE=Bold").SetAttribute("BGCOLOR", accent).SetAttribute("HLCOLOR", "36 111 220").SetAttribute("PSCOLOR", "25 93 195").SetAttribute("FGCOLOR", white)
+	primary = scaled(flat("开始刻录", "", "", primaryAction), "RASTERSIZE=110x34,FONTSTYLE=Bold").SetAttribute("BGCOLOR", accent).SetAttribute("HLCOLOR", accent).SetAttribute("PSCOLOR", accent).SetAttribute("FGCOLOR", theme.onBrand)
 	line1 := formRow(formLabel, driveBox, imageBox, iup.Fill(), settings)
 	line2 := formRow(formatBox, copyBox, iup.Fill(), primary)
 	return scaled(iup.Vbox(line1, line2), "MARGIN=0x0,GAP=12")
@@ -397,6 +401,7 @@ func bottomUI() H {
 func buildUI() {
 	bindingLayout = true
 	defer func() { bindingLayout = false }()
+	initTheme()
 	installGlyphs()
 	iup.SetHandle("df-pixel", iup.ImageRGBA(1, 1, []byte{0, 0, 0, 0}))
 	drive = combo()
@@ -438,7 +443,7 @@ func buildUI() {
 	usage = secondary("")
 	bar = scaled(iup.ProgressBar(), "EXPAND=NO,RASTERSIZE=110x6")
 	capacityRow = row(summary, target, bar, usage)
-	hint = scaled(secondary(""), "EXPAND=HORIZONTAL,RASTERSIZE=1x22").SetAttribute("FGCOLOR", "163 88 16")
+	hint = scaled(secondary(""), "EXPAND=HORIZONTAL,RASTERSIZE=1x22").SetAttribute("FGCOLOR", theme.caution)
 	bottomLine = scaled(iup.Canvas(), "CANFOCUS=NO,BORDER=NO,EXPAND=HORIZONTAL,RASTERSIZE=x1").SetCallback("ACTION", iup.CanvasActionFunc(func(h H, _, _ float64) int {
 		iup.DrawBegin(h)
 		w, _ := iup.DrawGetSize(h)
@@ -447,7 +452,7 @@ func buildUI() {
 		return iup.DEFAULT
 	}))
 	bottomPanel = bottomUI()
-	activity = scaled(iup.Canvas(), "CANFOCUS=NO,BORDER=NO,EXPAND=HORIZONTAL,RASTERSIZE=x37,DRAWTEXTCLIP=YES,DRAWTEXTELLIPSIS=YES").SetAttribute("BGCOLOR", white)
+	activity = scaled(iup.Canvas(), "CANFOCUS=NO,BORDER=NO,EXPAND=HORIZONTAL,RASTERSIZE=x37,DRAWTEXTCLIP=YES,DRAWTEXTELLIPSIS=YES").SetAttribute("BGCOLOR", paper)
 	activity.SetCallback("ACTION", iup.CanvasActionFunc(paintProgress))
 	cancelTask = raster(flat("取消", "", "请求停止当前任务", func() { requestStop(false) }), 94, fieldHeight)
 	stopAction = func(H) int { requestStop(false); return iup.DEFAULT }
@@ -457,7 +462,7 @@ func buildUI() {
 	visible(activity, false)
 	sidePanel = sidebarUI()
 	content := scaled(iup.Vbox(header, toolsRow, files, capacityRow, hint, taskRow, bottomLine, bottomPanel), "MARGIN=24x20,GAP=10")
-	body = scaled(iup.Hbox(sidePanel, tint(content, white)), "GAP=0,MARGIN=0x0")
+	body = scaled(iup.Hbox(sidePanel, tint(content, paper)), "GAP=0,MARGIN=0x0")
 	win = iup.Dialog(body).SetAttributes(windowSize()).SetAttribute("SHRINK", "YES").SetAttribute("DF_AUTODPI", "YES").SetAttribute("DF_WATCHMEDIA", "YES").SetAttribute("TITLE", title).SetAttribute("ICON", "df-logo")
 	iup.SetHandle("main", win)
 	win.SetCallback("SHOW_CB", iup.ShowFunc(func(_ H, state int) int {
@@ -524,6 +529,8 @@ func updatePrimary() {
 		if len(vol.Root.Kids) == 0 {
 			text = "读取光盘"
 			ready = pick() != ""
+		} else if copyTo.GetInt("VALUE") == 3 {
+			text = "双光驱复制"
 		} else if copyTo.GetInt("VALUE") == 2 {
 			text = "转存新盘"
 		} else if len(selectedNodes()) > 0 {
@@ -551,16 +558,16 @@ func updatePrimary() {
 	primary.SetAttribute("TITLE", text)
 	enable(primary, ready)
 	if ready {
-		primary.SetAttribute("BGCOLOR", accent).SetAttribute("FGCOLOR", white)
+		primary.SetAttribute("BGCOLOR", accent).SetAttribute("FGCOLOR", theme.onBrand)
 	} else {
-		primary.SetAttribute("BGCOLOR", "234 237 241").SetAttribute("FGCOLOR", "141 149 160")
+		primary.SetAttribute("BGCOLOR", theme.disabled).SetAttribute("FGCOLOR", muted)
 	}
 }
 func updateWorkspace(count, total, pending int) {
 	for i, b := range nav {
-		bg, fg, hl, icon := sidebar, ink, "228 233 240", "df-"+navIcon[i]
+		bg, fg, hl, icon := sidebar, ink, theme.hover, "df-"+navIcon[i]
 		if i == mode {
-			bg, fg, hl, icon = accent, white, accent, "on-"+navIcon[i]
+			bg, fg, hl, icon = accent, theme.onBrand, accent, "on-"+navIcon[i]
 		}
 		b.SetAttribute("IMAGE", icon).SetAttribute("BGCOLOR", bg).SetAttribute("HLCOLOR", hl).SetAttribute("FGCOLOR", fg)
 	}
@@ -623,7 +630,7 @@ func updateWorkspace(count, total, pending int) {
 	c := muted
 	if ratio > 1 {
 		ratio = 1
-		c = "186 40 32"
+		c = theme.danger
 	}
 	bar.SetAttribute("VALUE", fmt.Sprintf("%.4f", ratio))
 	free := size(used) + " / " + size(capacity)

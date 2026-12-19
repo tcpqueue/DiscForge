@@ -95,6 +95,7 @@ type Node struct {
 	sourceInfo   os.FileInfo
 }
 type Volume struct {
+	detached                 bool            // private repack plan, all visible files get new extents
 	Context                  context.Context // nil when the caller has no cancellation scope
 	trackBlock               int             // set only on a private recording clone
 	random                   *RandomUDF
@@ -193,6 +194,18 @@ func (n *Node) AddContext(ctx context.Context, path string) (out *Node, err erro
 	fi, e := os.Lstat(path)
 	check(e)
 	need(fi.IsDir() || fi.Mode().IsRegular(), "不支持链接或特殊文件："+path)
+	if runtime.GOOS == "windows" && !fi.IsDir() {
+		// Windows Lstat may defer file-ID lookup until the first SameFile call.
+		// Snapshot the identity while staging, before a path can be replaced.
+		f, err := os.Open(path)
+		check(err)
+		actual, err := f.Stat()
+		closeErr := f.Close()
+		check(err)
+		check(closeErr)
+		need(actual.Mode().IsRegular() && os.SameFile(fi, actual) && actual.Size() == fi.Size() && actual.ModTime().Equal(fi.ModTime()), "添加时源文件发生变化："+path)
+		fi = actual
+	}
 	k := &Node{sourceInfo: fi, Name: SafeName(n, fi.Name()), Time: fi.ModTime(), Dir: fi.IsDir(), Source: path, Size: int(fi.Size())}
 	if k.Dir {
 		k.Size = 0
@@ -265,7 +278,11 @@ func (n *Node) StreamContext(ctx context.Context, r io.ReaderAt, out io.Writer) 
 		if e != nil {
 			return e
 		}
-		if st.Size() != int64(n.Size) || !st.ModTime().Equal(n.Time) {
+		now, e := os.Lstat(n.Source)
+		if e != nil {
+			return e
+		}
+		if !now.Mode().IsRegular() || !os.SameFile(now, st) || st.Size() != int64(n.Size) || !st.ModTime().Equal(n.Time) {
 			return fmt.Errorf("读取时源文件已变化，请重新添加：%s", n.Name)
 		}
 		return nil

@@ -1,5 +1,21 @@
 # 映刻 DiscForge 验证范围
 
+## 1.2.0 候选版验收方法
+
+运行 `make test`、`make vet`、`make race`。无图形环境也可以先运行 `go test -count=1 ./disc ./mmc ./internal/...`。默认读取仓库内压缩的参考样本，无需真实光驱。验收程序使用 `make acceptance` 独立构建。生产程序应拒绝 `--smoke` 与 `--acceptance`。
+
+| 范围 | 检查方法与边界 |
+|---|---|
+| 文件系统 | `TestLongAllocationCapacity` 对六个版本计算 128 GiB 单文件布局。实际续块用 `TestAEDMultiPage` 的 540 段文件，核对字节。另测损坏、循环、备用表冲突、只读保护与多代随机卷。没有实际传输 128 GiB。 |
+| 文件完整性 | 项目草稿重开、篡改和源文件替换，清单重复、缺失和内容差异，逐扇区首处差异，目标已存在时拒绝覆盖。 |
+| 设备状态 | 取消与阶段切换竞态、写入块间停止与同步、试写位拒绝、诊断字段过滤、两台模拟光驱复制、整盘整理和备份回读。测试通过不能证明设备固件执行了试写。 |
+| 桌面 | 在 Windows 11 上分别运行两套测试构建，发送模拟插入、拔出和 DPI 变化消息，检查恢复读盘和撤销。另用暗色与高对比度在窗口中检查布局。麒麟使用隔离快照测试安装版和免安装版。 |
+| 自动化 | 本地复核测试、交叉构建、lintian 和交付文件摘要。GitHub Actions 需要在远端实际触发才能确认。 |
+
+在空目录中设置 `DF_INTEROP` 的绝对路径，再运行 `go test -count=1 -run 'Test(Interop|AEDMultiPage|SparableExternalTables)' ./disc`。原有 13 份样本外增加 12 份 AED 和两份备用分区样本。可在隔离 Linux 虚拟机的只读 loop 设备上核对 `aed.bin` 的 SHA-256，预期为 `c5f44660178db81b3fa1e08f5ec22bd5d567cd46e88e27cb1bc6f92c63fa1de6`。备用分区样本把文件集描述符所在的数据包迁移到备用位置，原位置清零，预期根目录可读且为空。
+
+实现参考 [UDF 2.60 的分配扩展与备用分区](https://13thmonkey.org/documentation/UDF/udf260.pdf)、[Linux UDF 分区映射](https://github.com/torvalds/linux/blob/master/fs/udf/partition.c)、[T10 感测附加代码](https://www.t10.org/lists/asc-num.htm) 和 [Pioneer 光驱命令手册的能力页](https://www.bitsavers.org/pdf/pioneer/dvd/BDR-203_BDC-203_Command_Reference_Manual_1.01_200902.pdf#page=35)。
+
 ## 1.1.2 专项回归
 
 在项目根目录运行 `go test -count=1 -run TestReview ./disc ./mmc`，检查轨道状态、防刻飞参数、初始化类型、暂存文件变动、目录和恢复路径。运行 `go test ./internal/storage` 检查暂存位置与空间预检。模拟命令和镜像回读无法替代实体光驱的锁盘、格式化、断电及介质兼容性验证。Windows 自带虚拟光驱挂载不在验收范围内。

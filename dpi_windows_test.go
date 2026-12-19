@@ -325,8 +325,19 @@ func checkMediaWakeup(t *testing.T, hwnd uintptr, send *syscall.LazyProc) {
 	}
 	for _, event := range []uintptr{0x8000, 0x8004, 7} { // arrival, removal, device list change
 		polling = true
-		send.Call(hwnd, 0x219, event, 0) // WM_DEVICECHANGE is only a wakeup
-		send.Call(hwnd, 0x219, event, 0)
+		// Real arrival/removal notifications carry a DEV_BROADCAST_VOLUME.
+		// A null lParam is only defined for DBT_DEVNODES_CHANGED.
+		volume := [5]uint32{20, 2, 0, 1 << 5, 1}
+		var param unsafe.Pointer
+		if event != 7 {
+			param = unsafe.Pointer(&volume[0])
+		}
+		for i := 0; i < 2; i++ {
+			if result, _, err := send.Call(hwnd, 0x219, event, uintptr(param)); result == 0 && err != syscall.Errno(0) {
+				t.Fatalf("WM_DEVICECHANGE %d: %v", event, err)
+			}
+		}
+		runtime.KeepAlive(&volume)
 		if scanDue(now) {
 			t.Fatal("overlapping poll")
 		}
@@ -347,8 +358,10 @@ func checkMediaWakeup(t *testing.T, hwnd uintptr, send *syscall.LazyProc) {
 			t.Fatal("scan while editing image")
 		}
 		mode = dataMode
-		if !scanDue(now) || scanDue(now) {
-			t.Fatal("missed or duplicate device notification", event)
+		pending := win.GetInt("DF_MEDIA_PENDING")
+		first, second := scanDue(now), scanDue(now)
+		if !first || second {
+			t.Fatalf("missed or duplicate device notification %d pending=%d seen=%v,%v watch=%v enabled=%q hwnd=%x win=%x busy=%v modal=%d", event, pending, first, second, watching, win.GetAttribute("DF_WATCHMEDIA"), hwnd, win.GetPtr("WID"), busy, modalDepth)
 		}
 	}
 	if !scanDue(nextPoll) {

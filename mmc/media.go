@@ -46,6 +46,9 @@ func (s Status) Writable() error {
 	return nil
 }
 func (d *Drive) setup(s Status, final bool, speed int) error {
+	return d.setupMode(s, final, speed, nil)
+}
+func (d *Drive) setupMode(s Status, final bool, speed int, trial *trialMode) error {
 	if s.Random() && final {
 		return fmt.Errorf("可随机写入介质不支持封盘")
 	}
@@ -81,6 +84,10 @@ func (d *Drive) setup(s Status, final bool, speed int) error {
 		}
 		if !final {
 			p[3] |= 0xc0
+		}
+		if trial != nil {
+			trial.selected = true
+			p[2] |= 16
 		}
 		if e = d.cmd([]byte{0x55, 0x10, 0, 0, 0, 0, 0, 0, byte(len(selectData)), 0}, selectData, true); e != nil {
 			return e

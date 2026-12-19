@@ -64,6 +64,9 @@ func alarm(caption, msg, a, b, c string) int {
 	return iup.Alarm(caption, msg, a, b, c)
 }
 func message(s string) {
+	if hiddenWait {
+		return
+	}
 	modalDepth++
 	defer func() { modalDepth-- }()
 	iup.Message(title, s)
@@ -459,7 +462,7 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 		}
 		acceptDisc(p, d, m, q, original, renamed, attach)
 		refreshDriveText()
-		if onBlank != nil && attach && pick() == p && dev == p && m.State == 0 && m.Writable() == nil {
+		if !closing && onBlank != nil && attach && pick() == p && dev == p && m.State == 0 && m.Writable() == nil {
 			onBlank()
 		}
 	})
@@ -695,7 +698,12 @@ func recoverNames() {
 		message(fmt.Sprintf("恢复了 %d 个名称。写入前可以继续检查。", count))
 	})
 }
-func burn() {
+func burn() { burnMode(false) }
+func burnMode(trial bool) {
+	if trial && (dev == "" || dev != pick() || !medium.TrialProfile() || mode != dataMode) {
+		message("试写前请在数据刻录中读取 CD-R/RW、DVD-R 或顺序 DVD-RW。")
+		return
+	}
 	if offlineSource != "" {
 		message("请先重新连接原光盘。")
 		return
@@ -735,6 +743,9 @@ func burn() {
 		return
 	}
 	final, check := effectiveOptions(medium)
+	if trial {
+		final, check = false, false
+	}
 	after := prefs.eject
 	rate := []int{0, -1, -2, 2, 4, 8, 16}[prefs.rate]
 	verifyText := "关闭"
@@ -767,6 +778,9 @@ func burn() {
 	} else {
 		msg += "\n\n仅关闭本次会话，保留追加能力。"
 	}
+	if trial {
+		msg = fmt.Sprintf("模拟刻录（Test Write）   %s   %s\n%s\n\n将在确认试写位已生效后传输数据，不请求关闭会话或弹出。硬件行为未经实盘验证，请先备份重要数据。", p, medium.String(), recordingFormat())
+	}
 	if !confirm(msg) {
 		return
 	}
@@ -792,6 +806,11 @@ func burn() {
 			}
 		}
 		if d, ok := reader.(*mmc.Drive); ok {
+			if trial {
+				if e := d.CheckTrial(s); e != nil {
+					return e
+				}
+			}
 			if e := d.CheckRecordingMode(s); e != nil {
 				return e
 			}
@@ -831,6 +850,9 @@ func burn() {
 		defer d.Close()
 		bindWrite(d)
 		post("正在复查光盘和写入位置…")
+		if trial {
+			return d.TrialRecording(recording, rate, post)
+		}
 		if e = d.WriteRecording(recording, rate, check, post); e != nil {
 			return e
 		}
@@ -843,6 +865,13 @@ func burn() {
 		}
 		return nil
 	}, func() {
+		if trial {
+			finishDisconnect(p)
+			watching = true
+			nextPoll = time.Time{}
+			message("试写流程完成，盘片状态复查一致。已保留当前项目。")
+			return
+		}
 		replace(blank(), nil, "", "新建项目", mmc.Status{})
 		watching = true
 		previousFailed = ""
@@ -918,6 +947,7 @@ func main() {
 	watching = len(os.Args) == 1
 	buildUI()
 	iup.ShowXY(win, iup.CENTER, iup.CENTER)
+	themeFrame()
 	if !acceptanceRequested() {
 		go storage.CleanStale()
 	}

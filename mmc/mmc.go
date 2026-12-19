@@ -102,7 +102,7 @@ func checkTransfer(op byte, b []byte, n int, out bool) error {
 	min := len(b)
 	if !out {
 		switch op {
-		case 0x46:
+		case 0x46, 0xac:
 			min = 8
 		case 0x51:
 			min = 12
@@ -123,6 +123,10 @@ func checkTransfer(op byte, b []byte, n int, out bool) error {
 		return nil
 	}
 	switch op {
+	case 0xac:
+		if uint64(be.Uint32(b))+4 > uint64(n) {
+			return fmt.Errorf("速度表被截断")
+		}
 	case 0x51, 0x52:
 		if int(be.Uint16(b))+2 < min {
 			return fmt.Errorf("光驱声明的状态数据过短")
@@ -131,7 +135,7 @@ func checkTransfer(op byte, b []byte, n int, out bool) error {
 		if be.Uint32(b) < 4 {
 			return fmt.Errorf("光驱声明的功能数据过短")
 		}
-		if len(b) > 8 && be.Uint32(b) > 4 && n < 12 {
+		if (len(b) > 8 && be.Uint32(b) > 4 && n < 12) || (uint64(be.Uint32(b))+4 <= uint64(len(b)) && uint64(be.Uint32(b))+4 > uint64(n)) {
 			return fmt.Errorf("光驱功能描述符被截断")
 		}
 	case 0x23:
@@ -452,9 +456,9 @@ func (d *Drive) Burn(expect Status, f *os.File, final bool, speed int, progress 
 	return d.BurnVerified(expect, f, final, speed, true, progress)
 }
 func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, verify bool, progress func(string)) error {
-	return d.burnVerified(expect, f, final, speed, verify, progress, nil)
+	return d.burnVerified(expect, f, final, speed, verify, progress, nil, nil)
 }
-func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, verify bool, progress func(string), prepared *[32]byte) error {
+func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, verify bool, progress func(string), prepared *[32]byte, trial *trialMode) error {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -520,12 +524,23 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 	if e = d.enter(transfer.Writing); e != nil {
 		return e
 	}
-	if e = d.setup(s, final, speed); e != nil {
+	if e = d.setupMode(s, final, speed, trial); e != nil {
 		return e
 	}
 	b := make([]byte, B*blocks)
 	last := transfer.Sampler{}
-	d.transfer("正在写入光盘", 0, count, &last, progress)
+	stage := "正在写入光盘"
+	if trial != nil {
+		stage = "正在试写（Test Write）"
+		q, err := d.page(5)
+		if err != nil {
+			return err
+		}
+		if len(q) < 5 || q[2]&16 == 0 {
+			return fmt.Errorf("光驱未确认 Test Write 模式，已拒绝传送数据")
+		}
+	}
+	d.transfer(stage, 0, count, &last, progress)
 	for n := 0; n < count; n += blocks {
 		if e = d.checkpoint(n > 0); e != nil {
 			return e
@@ -537,7 +552,7 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 		if e = d.writeBlocks(s.Next+n, b); e != nil {
 			return fmt.Errorf("写入扇区 %d 失败，可能已部分写入：%w", s.Next+n, e)
 		}
-		d.transfer("正在写入光盘", n+blocks, count, &last, progress)
+		d.transfer(stage, n+blocks, count, &last, progress)
 	}
 	if e = d.enter(transfer.Finalizing); e != nil {
 		if flushErr := d.flush(); flushErr != nil {
@@ -548,6 +563,16 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 	progress("正在同步光驱缓存，请勿断电")
 	if e = d.cmd([]byte{0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil, false); e != nil {
 		return e
+	}
+	if trial != nil {
+		q, err := d.Probe()
+		if err != nil {
+			return err
+		}
+		if !q.sameTarget(s) {
+			return fmt.Errorf("试写后介质状态发生变化，请检查盘片")
+		}
+		return nil
 	}
 	if !s.Random() {
 		progress("正在关闭会话，请勿断电")

@@ -173,7 +173,7 @@ func (v *Volume) PrepareRandomUDF(f *os.File, start, capacity int) (plan RandomU
 	need(start == v.End && start%32 == 0 && capacity%16 == 0 && capacity >= 768 && capacity <= 70000000 && RandomLimit(capacity)-start >= 96, "可擦写盘写入位置或容量无效")
 	check(v.ValidateLabel())
 	if start == 0 {
-		need(v.R == nil && v.v == nil, "新盘只能写入本地项目")
+		need((v.R == nil || v.detached) && v.v == nil, "新盘只能写入独立项目")
 	} else {
 		need(v.RandomWritable() && v.random.Capacity == capacity, "仅支持追加到匹配的可擦写数据卷")
 		p, e := InspectRandomUDF(v.R, capacity)
@@ -193,7 +193,7 @@ func (v *Volume) PrepareRandomUDF(f *os.File, start, capacity int) (plan RandomU
 		if n.Dir {
 			return
 		}
-		if n.Source != "" {
+		if n.Source != "" || n.repack {
 			need(n.Size >= 0 && n.Size/B <= capacity, "文件过大")
 			bytesToWrite += int64(blocks(n.Size)) * B
 			contentSize += int64(n.Size)
