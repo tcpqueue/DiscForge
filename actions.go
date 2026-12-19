@@ -29,8 +29,10 @@ func manage() {
 	if vol.HistoryTrack() == 0 {
 		combined.SetAttributes("FLOATING=YES,VISIBLE=NO")
 	}
-	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("浏览其他轨道"), combined, action("恢复长文件名"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action("擦除 / 格式化可擦写盘"), action("取消")).SetAttributes(layout("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL"))
+	cancel := action("取消")
+	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("浏览其他轨道"), combined, action("恢复长文件名"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action("擦除 / 格式化可擦写盘"), cancel).SetAttributes(layout("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL"))
 	dlg = iup.Dialog(box)
+	dialogKeys(dlg, cancel, cancel)
 	dlg.SetAttribute("TITLE", "光驱工具")
 	defer dlg.Destroy()
 	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
@@ -134,10 +136,10 @@ func manage() {
 			}
 			defer d.Close()
 			if erase && status.Random() {
-				d.Progress = reportProgress
+				bindWrite(d)
 				return d.Initialize(status, post)
 			}
-			d.Progress = reportProgress
+			bindWrite(d)
 			return d.MaintenanceProgress(status, erase, post)
 		}, func() {
 			previousFailed = ""
@@ -162,7 +164,9 @@ func history() {
 	opts.SetAttributes("VALUE=1,VISIBLECOLUMNS=26")
 	ok := false
 	goBtn := iup.Button("浏览").SetCallback("ACTION", iup.ActionFunc(func(H) int { ok = true; return iup.CLOSE }))
-	dlg := iup.Dialog(iup.Vbox(opts, goBtn).SetAttributes(layout("GAP=10,MARGIN=16x16"))).SetAttribute("TITLE", "只读历史目录")
+	cancel := cancelButton()
+	dlg := iup.Dialog(iup.Vbox(opts, row(iup.Fill(), cancel, goBtn)).SetAttributes(layout("GAP=10,MARGIN=16x16"))).SetAttribute("TITLE", "只读历史目录")
+	dialogKeys(dlg, goBtn, cancel)
 	defer dlg.Destroy()
 	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	if !ok {
@@ -209,7 +213,9 @@ func askName() string {
 	input := iup.Text().SetAttributes("VISIBLECOLUMNS=35").SetAttribute("VALUE", time.Now().Format("2006-01-02"))
 	value := ""
 	ok := iup.Button("确定").SetCallback("ACTION", iup.ActionFunc(func(H) int { value = val(input); return iup.CLOSE }))
-	dlg := iup.Dialog(iup.Vbox(input, ok).SetAttributes(layout("GAP=8,MARGIN=12x12"))).SetAttribute("TITLE", "新建目录")
+	cancel := cancelButton()
+	dlg := iup.Dialog(iup.Vbox(input, row(iup.Fill(), cancel, ok)).SetAttributes(layout("GAP=8,MARGIN=12x12"))).SetAttribute("TITLE", "新建目录")
+	dialogKeys(dlg, ok, cancel)
 	defer dlg.Destroy()
 	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	return value

@@ -5,6 +5,7 @@ import (
 	"discforge/disc"
 	"discforge/internal/cli"
 	"discforge/internal/storage"
+	"discforge/internal/transfer"
 	"discforge/mmc"
 	"fmt"
 	"github.com/gen2brain/iup-go/iup"
@@ -40,6 +41,18 @@ func at() *disc.Node { return stack[len(stack)-1] }
 // until the caller has handled the response for the original project.
 var modalDepth int
 
+func dialogKeys(d, enter, esc H) {
+	d.SetAttribute("PARENTDIALOG", "main")
+	if enter != 0 {
+		iup.SetAttributeHandle(d, "DEFAULTENTER", enter)
+	}
+	if esc != 0 {
+		iup.SetAttributeHandle(d, "DEFAULTESC", esc)
+	}
+}
+func cancelButton() H {
+	return iup.Button("取消").SetCallback("ACTION", iup.ActionFunc(func(H) int { return iup.CLOSE }))
+}
 func popup(d H, x, y int) {
 	modalDepth++
 	defer func() { modalDepth-- }()
@@ -79,6 +92,12 @@ func task(status string, fn func() error, done func()) {
 	taskWithFailure(status, fn, done, nil)
 }
 
+func workerError(x any) error {
+	if e, ok := x.(error); ok {
+		return fmt.Errorf("任务已停止：%w", e)
+	}
+	return fmt.Errorf("任务已停止：%v", x)
+}
 func taskWithFailure(status string, fn func() error, done, failed func()) {
 	if busy {
 		return
@@ -88,10 +107,11 @@ func taskWithFailure(status string, fn func() error, done, failed func()) {
 		var e error
 		defer func() {
 			if x := recover(); x != nil {
-				e = fmt.Errorf("%v", x)
+				e = workerError(x)
 			}
 			jobs <- func() {
 				endTask()
+				defer finishClose()
 				if e != nil {
 					if failed != nil {
 						failed()
@@ -152,12 +172,43 @@ func pick() string {
 var updatingDrives bool
 
 var known []string
+var models = map[string]string{}
+
+func driveText(i int, p string) string {
+	t := fmt.Sprintf("光驱 %d    %s", i+1, p)
+	if m := models[p]; m != "" {
+		t += "   " + m
+	}
+	if p == dev && medium.State != 0 && baselineLabel != "" {
+		t += "   ·   " + baselineLabel
+	}
+	return t
+}
+func refreshDriveText() {
+	if drive == 0 || updatingDrives {
+		return
+	}
+	updatingDrives = true
+	defer func() { updatingDrives = false }()
+	index := drive.GetInt("VALUE")
+	for i, p := range known {
+		drive.SetAttribute(strconv.Itoa(i+1), driveText(i, p))
+	}
+	if index > 0 {
+		drive.SetAttribute("VALUE", index)
+	}
+}
 
 func setDrives(a []string) {
 	updatingDrives = true
 	defer func() { updatingDrives = false }()
 	old := pick()
 	keepImage := drive.GetAttribute("VALUESTRING") == imageChoice
+	for name := range models {
+		if !drivePresent(a, name) {
+			delete(models, name)
+		}
+	}
 	known = a
 	sel := 1
 	if old != "" {
@@ -165,7 +216,7 @@ func setDrives(a []string) {
 	}
 	drive.SetAttribute("REMOVEITEM", "ALL")
 	for i, p := range a {
-		drive.SetAttribute(strconv.Itoa(i+1), fmt.Sprintf("光驱 %d    %s", i+1, p))
+		drive.SetAttribute(strconv.Itoa(i+1), driveText(i, p))
 		if p == old {
 			sel = i + 1
 		}
@@ -209,10 +260,11 @@ func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 		reader.Close()
 	}
 	previousFailed = ""
-	historyEdits = nil
+	edits.Clear()
 	offlineSource = ""
 	imagePath = ""
 	vol = q
+	vol.Context = nil
 	reader = r
 	dev = path
 	medium = s
@@ -224,6 +276,7 @@ func replace(q *disc.Volume, r io.Closer, path, name string, s mmc.Status) {
 	showFormats(q)
 	changed = false
 	baselineLabel, baselineRevision = q.Label, q.UDFRevision()
+	refreshDriveText()
 	refresh()
 }
 
@@ -245,6 +298,9 @@ func size(n int) string {
 	}
 	if n < 1<<20 {
 		return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+	}
+	if n >= 1<<30 {
+		return fmt.Sprintf("%.2f GiB", float64(n)/(1<<30))
 	}
 	return fmt.Sprintf("%.2f MiB", float64(n)/(1<<20))
 }
@@ -276,7 +332,7 @@ func openImage(p string) {
 	var f *imageSource
 	task("读取镜像目录…", func() error {
 		var e error
-		q, f, e = loadImage(p)
+		q, f, e = loadImageContext(vol.Context, p)
 		return e
 	}, func() {
 		replace(q, f, "", "镜像   "+p, mmc.Status{})
@@ -341,6 +397,7 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 	reconnect := offlineSource != ""
 	var q, original *disc.Volume
 	var notReady bool
+	var model string
 	var renamed int
 	task("正在读取介质和轨道…", func() error {
 		var e error
@@ -349,6 +406,7 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 			if e != nil {
 				return e
 			}
+			d.Context = vol.Context
 			m, e = d.Probe()
 			if e != nil {
 				// A refresh just after tray closure can beat spin-up. Keep
@@ -361,6 +419,9 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 				return e
 			}
 		}
+		d.Context = vol.Context
+		defer func() { d.Context = nil }()
+		model = d.ModelName()
 		if reconnect {
 			return nil
 		}
@@ -371,7 +432,7 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 			q, e = readViews(d, m)
 			if e != nil {
 				d.Close()
-				return fmt.Errorf("%s\n%v\n请使用光驱工具检查诊断结果、读取挂载目录或修复未关闭会话。", m.Report(), e)
+				return fmt.Errorf("%s\n%w\n请使用光驱工具检查诊断结果、读取挂载目录或修复未关闭会话。", m.Report(), e)
 			}
 			if attach && len(vol.Root.Kids) > 0 {
 				original = q
@@ -388,6 +449,7 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 			waitForDisc(p)
 			return
 		}
+		models[p] = model
 		if reconnect {
 			if e := reconnectDrive(p, d, m); e != nil {
 				d.Close()
@@ -396,6 +458,7 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 			return
 		}
 		acceptDisc(p, d, m, q, original, renamed, attach)
+		refreshDriveText()
 		if onBlank != nil && attach && pick() == p && dev == p && m.State == 0 && m.Writable() == nil {
 			onBlank()
 		}
@@ -493,7 +556,7 @@ func save() {
 	}
 	saveImage(p)
 }
-func export(all, transfer bool) {
+func export(all, toDisc bool) {
 	if vol.Partial && all && !confirm("有文件系统尚未读出。本次仅复制列表中的可见内容，确定继续吗？") {
 		return
 	}
@@ -514,6 +577,9 @@ func export(all, transfer bool) {
 	var ejectError error
 	q := blank()
 	task("正在导出到新目录…", func() error {
+		if e := running.Enter(transfer.Exporting); e != nil {
+			return e
+		}
 		var e error
 		if e := ensureSource(); e != nil {
 			return e
@@ -527,16 +593,16 @@ func export(all, transfer bool) {
 		}
 		meter := exportMeter(list)
 		for _, n := range list {
-			if e = n.ExportTo(vol.R, dir, meter); e != nil {
-				return fmt.Errorf("已导出部分内容至 %s\n%v", dir, e)
+			if e = n.ExportContext(vol.Context, vol.R, dir, meter); e != nil {
+				return fmt.Errorf("已导出部分内容至 %s\n%w", dir, e)
 			}
-			if transfer {
-				if _, e = q.Root.Add(filepath.Join(dir, n.Name)); e != nil {
+			if toDisc {
+				if _, e = q.Root.AddContext(vol.Context, filepath.Join(dir, n.Name)); e != nil {
 					return e
 				}
 			}
 		}
-		if transfer && dev != "" {
+		if toDisc && dev != "" {
 			if d, ok := reader.(*mmc.Drive); ok {
 				post("正在弹出光盘…")
 				if err := releaseForDevice(dev); err != nil {
@@ -548,7 +614,7 @@ func export(all, transfer bool) {
 		}
 		return nil
 	}, func() {
-		if transfer {
+		if toDisc {
 			if ejectError != nil {
 				notify(ejectError.Error())
 			}
@@ -559,7 +625,7 @@ func export(all, transfer bool) {
 			message("已转存至 " + dir + "。请换受支持的空白盘，选择目标光驱后点击“开始刻录”。")
 		}
 		notify("已导出至 " + dir)
-		if !transfer {
+		if !toDisc {
 			openFolder(dir)
 		}
 	})
@@ -720,6 +786,9 @@ func burn() {
 		defer os.Remove(f.Name())
 		defer f.Close()
 		post("生成刻录数据并校验…")
+		if e = running.Enter(transfer.Staging); e != nil {
+			return e
+		}
 		recording, e := s.PrepareRecording(vol, f, final)
 		if e != nil {
 			return e
@@ -736,7 +805,7 @@ func burn() {
 			return fmt.Errorf("无法独占光驱，请先卸载挂载目录并重新读取：%w", e)
 		}
 		defer d.Close()
-		d.Progress = reportProgress
+		bindWrite(d)
 		post("正在复查光盘和写入位置…")
 		if e = d.WriteRecording(recording, rate, check, post); e != nil {
 			return e

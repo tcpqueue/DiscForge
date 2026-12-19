@@ -33,29 +33,38 @@ func commandFailure(op, status byte, sense []byte) error {
 	var key, asc, ascq byte
 	// Only current sense can identify a rejected SET STREAMING. A deferred
 	// error may belong to a preceding operation, so never retry it.
-	if len(sense) >= 14 && sense[0]&0x7f == 0x70 && sense[7] >= 6 {
+	if len(sense) >= 14 && sense[0]&0x7e == 0x70 && sense[7] >= 6 {
 		key, asc, ascq = sense[2]&15, sense[12], sense[13]
-	} else if len(sense) >= 8 && sense[0]&0x7f == 0x72 {
+	} else if len(sense) >= 8 && sense[0]&0x7e == 0x72 {
 		key, asc, ascq = sense[1]&15, sense[2], sense[3]
 	} else {
 		return fmt.Errorf("光驱命令 %02X 失败，状态 %02x，感测信息 % x", op, status, sense)
 	}
-	msg := fmt.Sprintf("光驱命令 %02X 失败，状态 %02x，感测 %02x/%02x/%02x", op, status, key, asc, ascq)
+	s := &SenseError{Operation: op, Status: status, Key: key, ASC: asc, ASCQ: ascq, Deferred: sense[0]&1 != 0, cause: senseCause(asc, ascq)}
+	if s.Deferred || status != 2 {
+		if s.cause != nil {
+			s.cause = errors.New(s.cause.Error())
+		}
+		return s
+	}
 	// A recovered sector read is usable only after the native transport
 	// also verifies the full transfer. Never ignore a deferred or write error.
 	if op == 0x28 && status == 2 && key == 1 {
 		return nil
 	}
 	if op == 0x28 && status == 2 && (key == 3 && asc == 0x11 || key == 5 && asc == 0x21) {
-		return fmt.Errorf("%s：%w", msg, errUnreadableSector)
+		s.cause = errUnreadableSector
+		return s
 	}
 	if op == 0 && status == 2 && key == 2 && asc == 4 && (ascq == 1 || ascq == 4 || ascq == 7 || ascq == 8) {
-		return waitSense(sense, msg)
+		s.cause = waitSense(sense, "光驱正在处理任务")
+		return s
 	}
 	if op == 0xb6 && status == 2 && key == 5 && (ascq == 0 && (asc == 0x20 || asc == 0x24 || asc == 0x26) || asc == 0x26 && ascq == 1) {
-		return fmt.Errorf("%s：%w", msg, errNoStreaming)
+		s.cause = errNoStreaming
+		return s
 	}
-	return errors.New(msg)
+	return s
 }
 
 func (d *Drive) setSpeed(s Status, speed int) error {

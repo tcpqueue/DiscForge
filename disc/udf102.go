@@ -322,7 +322,7 @@ func (a *writer) addMastered(v *Volume, capacity int) {
 	// Old file entries are reused verbatim, including inline files. Only new
 	// input streams are written to the session.
 	for _, n := range files {
-		a.files(&Volume{Root: n, R: v.R})
+		a.files(&Volume{Root: n, R: v.R, Context: v.Context})
 	}
 	need(a.pos <= reserve, "数据越界")
 	a.put(make([]byte, (reserve-a.pos)*B))

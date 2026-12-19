@@ -8,12 +8,39 @@ import "io"
 type directoryReader struct {
 	source    io.ReaderAt
 	end, next int
-	slots     [512]struct {
-		tag  int // LBA + 1, zero means unused
-		data [B]byte
-	}
+	clock     uint64
+	slots     [128][4]cachedSector
+}
+type cachedSector struct {
+	used uint64
+	tag  int // LBA + 1, zero means unused
+	data [B]byte
 }
 
+// Four ways keep distant directories and allocation tables that happen
+// to be 512 sectors apart from evicting each other on every lookup.
+func (r *directoryReader) sector(lba int, insert bool) *cachedSector {
+	set := &r.slots[lba%len(r.slots)]
+	old := &set[0]
+	for i := range set {
+		s := &set[i]
+		if s.tag == lba+1 {
+			r.clock++
+			s.used = r.clock
+			return s
+		}
+		if s.used < old.used {
+			old = s
+		}
+	}
+	if !insert {
+		return nil
+	}
+	r.clock++
+	old.tag = lba + 1
+	old.used = r.clock
+	return old
+}
 func (r *directoryReader) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 || off%B != 0 || len(p) == 0 || len(p) > 16*B || off >= int64(r.end)*B {
 		return r.source.ReadAt(p, off)
@@ -23,8 +50,8 @@ func (r *directoryReader) ReadAt(p []byte, off int64) (int, error) {
 	sequential := lba == r.next && lba != 0
 	r.next = lba + count
 	for i := 0; i < count; i++ {
-		slot := &r.slots[(lba+i)%len(r.slots)]
-		if slot.tag != lba+i+1 {
+		slot := r.sector(lba+i, false)
+		if slot == nil {
 			return r.fetch(p, lba, sequential)
 		}
 		copy(p[i*B:], slot.data[:])
@@ -55,9 +82,9 @@ func (r *directoryReader) fetch(p []byte, lba int, sequential bool) (int, error)
 		return n, io.ErrUnexpectedEOF
 	}
 	for i := 0; i < n/B; i++ {
-		slot := &r.slots[(lba+i)%len(r.slots)]
+		slot := r.sector(lba+i, true)
 		copy(slot.data[:], buf[i*B:])
-		slot.tag = lba + i + 1
+
 	}
 	if len(buf) > len(p) {
 		copy(p, buf)

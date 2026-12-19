@@ -49,7 +49,7 @@ func importMounted(p string) {
 		}
 		for _, item := range list {
 			path := filepath.Join(dir, item.Name())
-			node, e := src.Root.Add(path)
+			node, e := src.Root.AddContext(vol.Context, path)
 			if e != nil {
 				return e
 			}

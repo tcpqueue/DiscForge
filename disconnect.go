@@ -74,11 +74,11 @@ func reconnectDrive(p string, d *mmc.Drive, m mmc.Status) error {
 		dev = p
 	}
 	reader, vol.R, medium = d, d, m
-	for _, snap := range historyEdits {
+	edits.Each(func(snap snapshot) {
 		if _, ok := snap.v.R.(*mmc.Drive); ok {
 			snap.v.R = d
 		}
-	}
+	})
 	offlineSource, previousFailed = "", ""
 	sourceName = p + "   " + m.String()
 	refresh()

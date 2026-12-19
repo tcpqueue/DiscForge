@@ -318,9 +318,11 @@ func OpenUDF(r io.ReaderAt, end int) (vol *Volume, err error) {
 	return OpenUDFAt(r, 0, end)
 }
 func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
+	defer classifyParse(&err)
 	return openUDFAt(r, start, end, false)
 }
 func readUDFTree(r io.ReaderAt, start, end int, latest bool, l, d []byte, mirror bool) (vol *Volume, err error) {
+	defer classifyParse(&err)
 	defer caught(&err)
 	v := &vat{recordedEnd: end, extentBudget: 1 << 20, base: u(d, 188), limit: u(d, 192), identity: map[*Node]int{}, plain: u(l, 268) == 1}
 	vol = New("UDF", decode(l[84:84+int(l[211])]))

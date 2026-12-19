@@ -2,6 +2,7 @@ package disc
 
 import (
 	"discforge/internal/storage"
+	"discforge/internal/transfer"
 	"io"
 	"os"
 	"path/filepath"
@@ -39,15 +40,16 @@ func (v *Volume) MasterUDF(path string) (err error) {
 		size += size - payload + 96*B
 	}
 	check(storage.Check(filepath.Dir(path), size))
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0644)
+	f, e := os.CreateTemp(filepath.Dir(path), ".discforge-master-*")
 	check(e)
-	ok := false
-	defer func() {
-		f.Close()
-		if !ok {
-			os.Remove(path)
-		}
-	}()
+	defer os.Remove(f.Name())
+	defer f.Close()
+	finish := func() {
+		check(f.Sync())
+		check(f.Close())
+		check(transfer.Err(v.Context))
+		check(storage.Publish(f.Name(), path))
+	}
 	c.layout(f, 0, maxUDFImageBlocks)
 	c.Progress.Stage("正在整理只读 UDF 目录")
 	st, e := f.Stat()
@@ -58,9 +60,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 	need(!vatVol.Recovered(), "临时 UDF 主目录校验失败，仅副本可读")
 	if rev >= 0x250 {
 		c.masterMetadata(f, vatVol.v.mapping)
-		check(f.Close())
-		ok = true
-		check(storage.SyncDir(filepath.Dir(path)))
+		finish()
 		return nil
 	}
 	m := vatVol.v.mapping
@@ -144,10 +144,9 @@ func (v *Volume) MasterUDF(path string) (err error) {
 	qv, e := OpenUDF(f, end)
 	check(e)
 	need(qv.UDFRevision() == rev, "镜像版本校验失败")
+	qv.Context = c.Context
 	verifyTree(c.Root, qv, io.ReaderAt(f), c.Progress)
-	check(f.Close())
-	ok = true
-	check(storage.SyncDir(filepath.Dir(path)))
+	finish()
 	return
 }
 func minsize(a, b int) int {

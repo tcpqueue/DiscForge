@@ -1,6 +1,7 @@
 package mmc
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -222,8 +223,8 @@ func TestReviewSense(t *testing.T) {
 		t.Fatal("recovered error")
 	}
 	data = []byte{0x72, 2, 4, 4, 0, 0, 0, 8, 0xa, 6, 0, 0, 0, 0, 0x80, 0}
-	e, ok := commandFailure(0, 2, data).(*driveWait)
-	if !ok || e.progress != 32768 {
+	var e *driveWait
+	if !errors.As(commandFailure(0, 2, data), &e) || e.progress != 32768 {
 		t.Fatal(e)
 	}
 	for _, op := range []byte{0x23, 0x43} {

@@ -196,7 +196,7 @@ func TestWindowDPI(t *testing.T) {
 				}
 				acceptDisc(pick(), nil, mmc.Status{}, blank(), nil, 0, true)
 			})
-			if read != 1 || len(historyEdits) != 1 || selectedRevision() != 0x200 || val(label) != "自定名称" || len(rows) != 1 {
+			if read != 1 || len(edits.Past) != 1 || selectedRevision() != 0x200 || val(label) != "自定名称" || len(rows) != 1 {
 				t.Fatal("blank disc lost staged data")
 			}
 			refreshDriveList([]string{"test-drive"}, func() {

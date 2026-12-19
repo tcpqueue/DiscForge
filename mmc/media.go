@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"discforge/disc"
+	"discforge/internal/transfer"
 	"encoding/binary"
 	"fmt"
 	"os"
-	"time"
 )
 
 func (s Status) CD() bool    { return s.Profile == 9 || s.Profile == 10 }
@@ -269,7 +269,10 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 		return fmt.Errorf("容量未对齐")
 	}
 	buf := make([]byte, 32*B)
-	last := time.Time{}
+	last := transfer.Sampler{}
+	if e = d.enter(transfer.Writing); e != nil {
+		return e
+	}
 	d.transfer("正在清空光盘", 0, s.Total, &last, progress)
 	// Preserve the first packet until the rest of the medium is durable.
 	step := 32
@@ -281,6 +284,11 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 	}
 	write := func(start, end int) error {
 		for i := start; i < end; {
+			if start >= 32 {
+				if e := d.checkpoint(i != 32); e != nil {
+					return e
+				}
+			}
 			cnt := step
 			if cnt > end-i {
 				cnt = end - i
@@ -312,6 +320,9 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 	}
 	if e = d.flush(); e != nil {
 		return e
+	}
+	if e = d.enter(transfer.Finalizing); e != nil {
+		return fmt.Errorf("介质已部分清空，未写入空白标记：%w", e)
 	}
 	if step < 32 {
 		// The erase marker at LBA zero is always the final packet.

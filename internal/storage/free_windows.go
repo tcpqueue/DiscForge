@@ -43,8 +43,10 @@ func available(dir string) (uint64, error) {
 }
 
 // Windows flushes the file handle before closing and uses a write-through rename.
-func SyncDir(dir string) error { return nil }
-func Replace(from, to string) error {
+func SyncDir(dir string) error      { return nil }
+func Replace(from, to string) error { return move(from, to, 1) }
+func Publish(from, to string) error { return move(from, to, 0) }
+func move(from, to string, flags uintptr) error {
 	a, e := winPath(from, false)
 	if e != nil {
 		return e
@@ -53,8 +55,8 @@ func Replace(from, to string) error {
 	if e != nil {
 		return e
 	}
-	const replaceExisting, writeThrough = 1, 8
-	if ok, _, err := moveFile.Call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(b)), replaceExisting|writeThrough); ok == 0 {
+	const writeThrough = 8
+	if ok, _, err := moveFile.Call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(b)), flags|writeThrough); ok == 0 {
 		return err
 	}
 	return nil

@@ -1,6 +1,8 @@
 package disc
 
 import (
+	"context"
+	"discforge/internal/transfer"
 	"fmt"
 	"path/filepath"
 )
@@ -8,6 +10,9 @@ import (
 // Stage applies one user action as a transaction. Existing directories keep
 // their VAT identity. Replacement files retain the original for cancellation.
 func (d *Node) Stage(paths []string) (err error) {
+	return d.StageContext(nil, paths)
+}
+func (d *Node) StageContext(ctx context.Context, paths []string) (err error) {
 	defer caught(&err)
 	need(d.Dir, "目标不是目录")
 	saved := map[*Node][]*Node{}
@@ -21,6 +26,7 @@ func (d *Node) Stage(paths []string) (err error) {
 	}()
 	var apply func(*Node, *Node)
 	apply = func(dst, n *Node) {
+		check(transfer.Err(ctx))
 		if _, ok := saved[dst]; !ok {
 			saved[dst] = append([]*Node(nil), dst.Kids...)
 		}
@@ -46,7 +52,7 @@ func (d *Node) Stage(paths []string) (err error) {
 	}
 	for _, p := range paths {
 		temp := &Node{Dir: true}
-		k, e := temp.Add(p)
+		k, e := temp.AddContext(ctx, p)
 		check(e)
 		apply(d, k)
 	}

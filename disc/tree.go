@@ -2,7 +2,9 @@
 package disc
 
 import (
+	"context"
 	"crypto/sha256"
+	"discforge/internal/transfer"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -42,7 +44,7 @@ func text(b []byte) string {
 }
 func need(ok bool, msg string) {
 	if !ok {
-		panic(fmt.Errorf("%s", msg))
+		panic(invalidData(msg))
 	}
 }
 func check(e error) {
@@ -92,7 +94,8 @@ type Node struct {
 	sourceInfo   os.FileInfo
 }
 type Volume struct {
-	trackBlock               int // set only on a private recording clone
+	Context                  context.Context // nil when the caller has no cancellation scope
+	trackBlock               int             // set only on a private recording clone
 	random                   *RandomUDF
 	Progress                 Progress
 	historyTrack, historyEnd int
@@ -179,6 +182,12 @@ func SafeName(parent *Node, a string) string {
 	return b
 }
 func (n *Node) Add(path string) (out *Node, err error) {
+	return n.AddContext(nil, path)
+}
+func (n *Node) AddContext(ctx context.Context, path string) (out *Node, err error) {
+	if e := transfer.Err(ctx); e != nil {
+		return nil, e
+	}
 	defer caught(&err)
 	fi, e := os.Lstat(path)
 	check(e)
@@ -189,7 +198,7 @@ func (n *Node) Add(path string) (out *Node, err error) {
 		ls, e := os.ReadDir(path)
 		check(e)
 		for _, x := range ls {
-			_, e = k.Add(filepath.Join(path, x.Name()))
+			_, e = k.AddContext(ctx, filepath.Join(path, x.Name()))
 			check(e)
 		}
 	}
@@ -233,14 +242,18 @@ func (n *Node) openSource() (*os.File, error) {
 	}
 	return f, nil
 }
-func (n *Node) Stream(r io.ReaderAt, out io.Writer) error {
+func (n *Node) Stream(r io.ReaderAt, out io.Writer) error { return n.StreamContext(nil, r, out) }
+func (n *Node) StreamContext(ctx context.Context, r io.ReaderAt, out io.Writer) error {
+	if e := transfer.Err(ctx); e != nil {
+		return e
+	}
 	if n.Source != "" {
 		f, e := n.openSource()
 		if e != nil {
 			return e
 		}
 		defer f.Close()
-		if _, e = io.CopyN(out, f, int64(n.Size)); e != nil {
+		if e = transfer.CopyN(ctx, out, f, int64(n.Size)); e != nil {
 			return e
 		}
 		// A writer can still modify the file after the initial stat.
@@ -259,7 +272,7 @@ func (n *Node) Stream(r io.ReaderAt, out io.Writer) error {
 	}
 	total := 0
 	for _, x := range n.Ext {
-		_, e := io.CopyN(out, io.NewSectionReader(r, int64(x.LBA)*B, int64(x.Size)), int64(x.Size))
+		e := transfer.CopyN(ctx, out, io.NewSectionReader(r, int64(x.LBA)*B, int64(x.Size)), int64(x.Size))
 		if e != nil {
 			return e
 		}
@@ -274,19 +287,23 @@ func (n *Node) Export(r io.ReaderAt, dst string) error {
 	return n.ExportTo(r, dst, nil)
 }
 
-func (n *Node) ExportTo(r io.ReaderAt, dst string, meter *Meter) (err error) {
+func (n *Node) ExportTo(r io.ReaderAt, dst string, meter *Meter) error {
+	return n.ExportContext(nil, r, dst, meter)
+}
+func (n *Node) ExportContext(ctx context.Context, r io.ReaderAt, dst string, meter *Meter) (err error) {
 	defer caught(&err)
+	check(transfer.Err(ctx))
 	need(valid(n.Name), "不安全的导出路径："+n.Name)
 	p := filepath.Join(dst, n.Name)
 	if n.Dir {
 		check(os.Mkdir(p, 0755))
 		for _, k := range n.Kids {
-			check(k.ExportTo(r, p, meter))
+			check(k.ExportContext(ctx, r, p, meter))
 		}
 	} else {
 		f, e := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		check(e)
-		e = n.Stream(r, meter.Track(f))
+		e = n.StreamContext(ctx, r, meter.Track(f))
 		ce := f.Close()
 		if e != nil || ce != nil {
 			os.Remove(p)
@@ -336,7 +353,7 @@ func (a *writer) files(v *Volume) {
 		if a.out != nil {
 			hash := sha256.New()
 			dest := a.meter.Track(io.MultiWriter(a.out, hash))
-			check(n.Stream(v.R, dest))
+			check(n.StreamContext(v.Context, v.R, dest))
 			n.digest = hash.Sum(nil)
 			a.pad(n.Size)
 		}
@@ -371,6 +388,7 @@ func (v *Volume) EstimateTrack(start, capacity, block int) (size int64, err erro
 	return int64(c.layout(nil, start, capacity)-start) * B, nil
 }
 func (v *Volume) layout(out io.Writer, start, capacity int) int {
+	check(transfer.Err(v.Context))
 	need(v.random == nil, "随机写入 UDF 请使用专用目录更新流程")
 	need(start >= v.End && (start%16 == 0 || v.trackBlock == 1 || v.Format == "ISO"), "写入位置不安全")
 	check(v.ValidateLabel())

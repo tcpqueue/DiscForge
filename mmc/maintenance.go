@@ -1,6 +1,7 @@
 package mmc
 
 import (
+	"discforge/internal/transfer"
 	"errors"
 	"fmt"
 	"time"
@@ -50,6 +51,9 @@ func (d *Drive) waitMaintenance(s Status, blank bool, report func(string), deadl
 		stage = "正在擦除光盘"
 	}
 	for time.Now().Before(deadline) {
+		if e := transfer.Err(d.Context); e != nil {
+			return fmt.Errorf("已停止等待，硬件可能仍在格式化或擦除，请勿断电、退盘或重复操作：%w", e)
+		}
 		e := d.Ready()
 		if e == nil {
 			if s.Profile == 0x1a {
@@ -131,6 +135,9 @@ func (d *Drive) format(s Status, report func(string)) error {
 		return fmt.Errorf("双层 DVD+RW 请先用光驱厂商工具格式化")
 	}
 	if s.Profile == 0x1a && s.background == 2 {
+		if e := d.enter(transfer.Maintenance); e != nil {
+			return e
+		}
 		return d.waitMaintenance(s, false, report, time.Now().Add(4*time.Hour), time.Second)
 	}
 	f, e := d.get(0x23, 0, 0, 260)
@@ -139,6 +146,9 @@ func (d *Drive) format(s Status, report func(string)) error {
 	}
 	arg, e := formatDescriptor(s, f)
 	if e != nil {
+		return e
+	}
+	if e = d.enter(transfer.Maintenance); e != nil {
 		return e
 	}
 	report("格式化介质，请勿中断供电")

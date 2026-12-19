@@ -155,10 +155,26 @@ func selectionMenu() {
 	menu(items...)
 }
 func shortcut(_ H, c int) int {
-	if busy || !iup.IsCtrlXKey(c) {
+	if busy {
+		return iup.DEFAULT
+	}
+	if iup.XKeyBase(c) == iup.K_F5 {
+		refreshMedia()
+		return iup.IGNORE
+	}
+	if !iup.IsCtrlXKey(c) {
 		return iup.DEFAULT
 	}
 	switch iup.XKeyBase(c) {
+	case 'y', 'Y', 'z', 'Z':
+		if mode == copyMode || iup.GetFocus() == label {
+			return iup.DEFAULT
+		}
+		if iup.XKeyBase(c) == 'y' || iup.XKeyBase(c) == 'Y' || iup.IsShiftXKey(c) {
+			redoEdit()
+		} else {
+			undoEdit()
+		}
 	case 'n', 'N':
 		newProject()
 	case 'o', 'O':
@@ -182,7 +198,7 @@ func projectMenu() {
 	}
 	list := []command{{"新建项目\tCtrl+N", newProject}, {"打开镜像…\tCtrl+O", chooseImage}, {"保存镜像…\tCtrl+S", save}}
 	if listVisible() && mode != copyMode {
-		list = append(list, command{}, command{"添加文件…", pickFiles}, command{"添加文件夹…", addDir}, command{"新建文件夹…", folder}, command{"撤销", undoEdit})
+		list = append(list, command{}, command{"添加文件…", pickFiles}, command{"添加文件夹…", addDir}, command{"新建文件夹…", folder}, command{"撤销\tCtrl+Z", undoEdit}, command{"重做\tCtrl+Y", redoEdit})
 	}
 	if len(vol.Root.Kids) > 0 {
 		list = append(list, command{}, command{"全选", selectAll}, command{"导出全部…", func() { export(true, false) }}, command{"转存到新盘…", func() { export(true, true) }})
@@ -224,9 +240,11 @@ func configure() {
 	done := func(text string, apply bool) H {
 		return scaled(iup.Button(text), "PADDING=14x4").SetCallback("ACTION", iup.ActionFunc(func(H) int { ok = apply; return iup.CLOSE }))
 	}
-	controls = append(controls, spacer(0, 5), row(iup.Fill(), done("取消", false), done("确定", true)))
+	cancel, approve := done("取消", false), done("确定", true)
+	controls = append(controls, spacer(0, 5), row(iup.Fill(), cancel, approve))
 	dlg := iup.Dialog(iup.Vbox(controls...).SetAttributes(layout("MARGIN=22x20,GAP=15"))).SetAttributes("PARENTDIALOG=main,RESIZE=NO").SetAttribute("TITLE", "刻录设置")
 	defer dlg.Destroy()
+	dialogKeys(dlg, approve, cancel)
 	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	if ok {
 		defer refresh()
@@ -391,9 +409,12 @@ func buildUI() {
 	bottomPanel = bottomUI()
 	activity = scaled(iup.Canvas(), "CANFOCUS=NO,BORDER=NO,EXPAND=HORIZONTAL,RASTERSIZE=x37,DRAWTEXTCLIP=YES,DRAWTEXTELLIPSIS=YES").SetAttribute("BGCOLOR", white)
 	activity.SetCallback("ACTION", iup.CanvasActionFunc(paintProgress))
+	cancelTask = raster(flat("取消", "", "请求停止当前任务", func() { requestStop(false) }), 94, fieldHeight)
+	taskRow = row(activity, cancelTask)
+	visible(taskRow, false)
 	visible(activity, false)
 	sidePanel = sidebarUI()
-	content := scaled(iup.Vbox(header, toolsRow, files, capacityRow, hint, activity, bottomLine, bottomPanel), "MARGIN=24x20,GAP=10")
+	content := scaled(iup.Vbox(header, toolsRow, files, capacityRow, hint, taskRow, bottomLine, bottomPanel), "MARGIN=24x20,GAP=10")
 	body = scaled(iup.Hbox(sidePanel, tint(content, white)), "GAP=0,MARGIN=0x0")
 	win = iup.Dialog(body).SetAttributes(windowSize()).SetAttribute("SHRINK", "YES").SetAttribute("DF_AUTODPI", "YES").SetAttribute("DF_WATCHMEDIA", "YES").SetAttribute("TITLE", title).SetAttribute("ICON", "df-logo")
 	iup.SetHandle("main", win)
@@ -407,7 +428,7 @@ func buildUI() {
 	win.SetCallback("K_ANY", iup.KAnyFunc(shortcut))
 	win.SetCallback("CLOSE_CB", iup.CloseFunc(func(H) int {
 		if busy {
-			message("任务执行中，请等待完成再关闭窗口。")
+			requestStop(true)
 			return iup.IGNORE
 		}
 		if !resetOK() {
@@ -503,7 +524,7 @@ func updateWorkspace(count, total, pending int) {
 	}
 	heading.SetAttribute("TITLE", navTitle[mode])
 	has := listVisible()
-	ui := has && (len(stack) > 1 || len(rows) > 0 || len(historyEdits) > 0)
+	ui := has && (len(stack) > 1 || len(rows) > 0 || len(edits.Past) > 0 || len(edits.Future) > 0)
 	visible(bottomLine, has)
 	visible(bottomPanel, has)
 	visible(toolsRow, ui)
@@ -513,7 +534,7 @@ func updateWorkspace(count, total, pending int) {
 	visible(removeButton, ui && mode != copyMode)
 	visible(undoButton, ui && mode != copyMode)
 	enable(upButton, len(stack) > 1)
-	enable(undoButton, len(historyEdits) > 0)
+	enable(undoButton, len(edits.Past) > 0)
 	image := mode == imagesMode || imagePath != ""
 	visible(driveBox, !image)
 	visible(imageBox, image && has)
@@ -566,8 +587,18 @@ func updateWorkspace(count, total, pending int) {
 	free := size(used) + " / " + size(capacity)
 	if dev == "" {
 		free = "DVD 参考容量  4.38 GiB"
-	} else if medium.Free == 0 {
+	} else if medium.Unformatted {
+		free = "尚未格式化"
+	} else if medium.ReadOnly {
 		free = "只读光盘"
+	} else if medium.Free == 0 {
+		if medium.State == 2 {
+			free = "已关闭或空间已满"
+		} else if medium.Valid {
+			free = "空间已满"
+		} else {
+			free = "剩余容量未知"
+		}
 	}
 	usage.SetAttribute("TITLE", free).SetAttribute("FGCOLOR", c)
 	visible(bar, ui && mode == dataMode && (dev == "" || medium.Free > 0))

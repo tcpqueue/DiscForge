@@ -220,6 +220,7 @@ func (v *Volume) PrepareRandomUDF(f *os.File, start, capacity int) (plan RandomU
 	check(e)
 	check(q.BindRandomUDF(onDisc))
 	need(q.Label == c.Label, "UDF 卷标不一致")
+	q.Context = c.Context
 	verifyTree(c.Root, q, preview, c.Progress)
 	return onDisc, nil
 }

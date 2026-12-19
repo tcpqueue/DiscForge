@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"discforge/internal/storage"
+	"discforge/internal/transfer"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,9 @@ import (
 )
 
 func Open(r io.ReaderAt, start, end int) (*Volume, error) {
+	return signatureCache{}.open(r, start, end)
+}
+func (cache signatureCache) open(r io.ReaderAt, start, end int) (*Volume, error) {
 	v, e := OpenUDFAt(r, start, end)
 	if e == nil {
 		return v, nil
@@ -21,7 +25,7 @@ func Open(r io.ReaderAt, start, end int) (*Volume, error) {
 	// A VAT continuation has no independent VRS or anchor. Only the
 	// actual last VAT can link that track to the original partition.
 	if start > 0 && end > start+16 {
-		iso, udf, err := ScanSessions(r, []int{start})
+		iso, udf, err := cache.scan(r, []int{start})
 		if err == nil && !iso && !udf {
 			if prior, err := OpenUDF(r, end); err == nil && prior.HasVAT() && prior.v.base < start {
 				return prior, nil
@@ -31,11 +35,11 @@ func Open(r io.ReaderAt, start, end int) (*Volume, error) {
 	q, x := OpenISO(r, start)
 	if x == nil {
 		if q.End > end {
-			return nil, fmt.Errorf("ISO 镜像短于卷描述符声明的长度")
+			return nil, fmt.Errorf("%w：ISO 镜像短于卷描述符声明的长度", ErrCorruptMetadata)
 		}
 		return q, nil
 	}
-	return nil, fmt.Errorf("UDF：%v；ISO：%v", e, x)
+	return nil, fmt.Errorf("UDF：%w；ISO：%w", e, x)
 }
 func (v *Volume) Clone() *Volume {
 	c := *v
@@ -97,18 +101,31 @@ func (v *Volume) PrepareTrack(f *os.File, start, capacity, block int) (err error
 		return fmt.Errorf("剩余容量不足")
 	}
 	defer caught(&err)
-	copyV := v.Clone()
-	copyV.trackBlock = block
 	size, e := v.EstimateTrack(start, capacity, block)
 	check(e)
 	check(storage.Check(filepath.Dir(f.Name()), size))
+	v.writeTrack(f, start, capacity, block, 0, size)
+	return nil
+}
+
+// A physical recording stages only the new track. For a complete image
+// the previous sessions are already in this file at their final offsets.
+func (v *Volume) writeTrack(f *os.File, start, capacity, block int, offset, size int64) {
+	copyV := v.Clone()
+	copyV.trackBlock = block
+	_, e := f.Seek(offset, 0)
+	check(e)
 	copyV.layout(f, start, capacity)
 	v.Progress.Stage("正在同步并检查会话目录")
 	check(f.Sync())
 	st, e := f.Stat()
 	check(e)
-	end := start + int(st.Size()/B)
-	r := joined{v.R, f, int64(start) * B}
+	need(st.Size() == offset+size, "生成的会话长度与预检结果不同")
+	end := start + int(size/B)
+	var r io.ReaderAt = f
+	if offset == 0 && start != 0 {
+		r = joined{v.R, f, int64(start) * B}
+	}
 	var q *Volume
 	if v.Format == "ISO" {
 		q, e = OpenISO(r, start)
@@ -122,8 +139,8 @@ func (v *Volume) PrepareTrack(f *os.File, start, capacity, block int) (err error
 	}
 	check(e)
 	need(q.UDFRevision() == v.UDFRevision(), "回读的文件系统版本与所选版本不同")
+	q.Context = v.Context
 	verifyTree(copyV.Root, q, r, v.Progress)
-	return
 }
 func verifyTree(root *Node, reopened *Volume, r io.ReaderAt, report Progress) {
 	// Reading someone else's damaged media can use a backup. A newly
@@ -142,13 +159,14 @@ func verifyTree(root *Node, reopened *Volume, r io.ReaderAt, report Progress) {
 	}
 	var verify func(*Node, *Node)
 	verify = func(a, b *Node) {
+		check(transfer.Err(reopened.Context))
 		need(a.Dir == b.Dir && a.Size == b.Size && len(a.Kids) == len(b.Kids), "回读大小不符："+a.Name)
 		if a != root {
 			need(a.Time.Truncate(precision).Equal(b.Time), "回读修改时间不符："+a.Name)
 		}
 		if a.digest != nil {
 			h := sha256.New()
-			check(b.Stream(r, meter.Track(h)))
+			check(b.StreamContext(reopened.Context, r, meter.Track(h)))
 			need(bytes.Equal(a.digest, h.Sum(nil)), "SHA-256 不符："+a.Name)
 		}
 		children := make(map[string]*Node, len(b.Kids))
@@ -184,40 +202,32 @@ func (v *Volume) Save(path string) (err error) {
 	}
 	size, e := v.EstimateTrack(start, capacity, 16)
 	check(e)
-	check(storage.Check(filepath.Dir(path), int64(start)*B+2*size))
-	check(v.Prepare(tmp, start, capacity))
-	_, e = tmp.Seek(0, 0)
-	check(e)
-	out, e := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644)
-	check(e)
-	ok := false
-	defer func() {
-		out.Close()
-		if !ok {
-			os.Remove(path)
-		}
-	}()
-	info, e := tmp.Stat()
-	check(e)
-	dst := v.Progress.Start("正在保存镜像", int64(v.End)*B+info.Size()).Track(out)
-	if start > 0 {
-		_, e = io.CopyN(dst, io.NewSectionReader(v.R, 0, int64(v.End)*B), int64(v.End)*B)
-		check(e)
-		_, e = out.Seek(int64(start)*B, 0)
-		check(e)
+	offset := int64(start) * B
+	total := offset + size
+	check(storage.Check(filepath.Dir(path), total))
+	if v.End > 0 {
+		need(v.R != nil, "没有原镜像来源")
+		prefix := int64(v.End) * B
+		dst := v.Progress.Start("正在复制原镜像", prefix).Track(tmp)
+		check(transfer.CopyN(v.Context, dst, io.NewSectionReader(v.R, 0, prefix), prefix))
 	}
-	_, e = io.Copy(dst, tmp)
-	check(e)
+	v.writeTrack(tmp, start, capacity, 16, offset, size)
 	if start > 0 && v.Format == "ISO" {
-		_, e = out.WriteAt(read(tmp, 16, 3*B), 16*B)
+		_, e = tmp.WriteAt(read(tmp, start+16, 3*B), 16*B)
 		check(e)
+		q, e := OpenISO(tmp, 0)
+		check(e)
+		need(q.End == start+int(size/B), "新会话目录切换失败")
 	}
 	v.Progress.Stage("正在同步镜像文件")
-	check(out.Sync())
-	check(out.Close())
-	ok = true
-	check(storage.SyncDir(filepath.Dir(path)))
-	return
+	check(tmp.Sync())
+	check(tmp.Close())
+	check(transfer.Err(v.Context))
+	check(storage.Publish(tmp.Name(), path))
+	if v.Progress != nil {
+		v.Progress("正在保存镜像", total, total)
+	}
+	return nil
 }
 func (v *Volume) Writable() bool {
 	return v.RandomWritable() || v.MasteredSession() || !v.Mixed && !v.Partial && (v.v == nil || (!v.v.plain && !v.v.protected))
@@ -271,7 +281,8 @@ func (v *Volume) Recover(old []*Volume) int {
 	})
 	return count
 }
-func (v *Volume) CheckAppend() (err error) {
+func (v *Volume) CheckAppend() error { return v.checkAppend(signatureCache{}) }
+func (v *Volume) checkAppend(cache signatureCache) (err error) {
 	defer caught(&err)
 	if !v.Writable() || v.Recovered() || v.Mixed || v.Partial || v.R == nil {
 		return fmt.Errorf("只读、受保护或不完整的目录不能原盘追加")
@@ -280,34 +291,43 @@ func (v *Volume) CheckAppend() (err error) {
 	if v.historyTrack == 0 && v.Start != 0 {
 		starts = append(starts, 0)
 	}
-	for _, start := range starts {
-		signatures := read(v.R, start+16, 16*B)
-		for i := 0; i < len(signatures); i += B {
-			id := string(signatures[i+1 : i+6])
-			if v.Format == "ISO" && (id == "NSR02" || id == "NSR03") {
-				return fmt.Errorf("检测到 UDF，拒绝写入 ISO 会话")
-			}
-			if v.Format == "UDF" && id == "CD001" {
-				return fmt.Errorf("检测到混合格式，需转存")
-			}
-		}
+	iso, udf, err := cache.scan(v.R, starts)
+	if err != nil {
+		return err
 	}
-	return
+	if v.Format == "ISO" && udf {
+		return fmt.Errorf("检测到 UDF，拒绝写入 ISO 会话")
+	}
+	if v.Format == "UDF" && iso {
+		return fmt.Errorf("检测到混合格式，需转存")
+	}
+	return nil
 }
 
-// ScanSessions reads session signatures, not payloads.
-func ScanSessions(r io.ReaderAt, starts []int) (hasISO, hasUDF bool, err error) {
+// Never share signature results across probes or across media.
+type signatureCache map[int]struct{ iso, udf bool }
+
+func ScanSessions(r io.ReaderAt, starts []int) (bool, bool, error) {
+	return signatureCache{}.scan(r, starts)
+}
+func (cache signatureCache) scan(r io.ReaderAt, starts []int) (iso, udf bool, err error) {
 	defer caught(&err)
 	for _, l := range starts {
-		b := read(r, l+16, 16*B)
-		for i := 0; i < len(b); i += B {
-			switch string(b[i+1 : i+6]) {
-			case "CD001":
-				hasISO = true
-			case "NSR02", "NSR03":
-				hasUDF = true
+		f, ok := cache[l]
+		if !ok {
+			b := read(r, l+16, 16*B)
+			for i := 0; i < len(b); i += B {
+				switch string(b[i+1 : i+6]) {
+				case "CD001":
+					f.iso = true
+				case "NSR02", "NSR03":
+					f.udf = true
+				}
 			}
+			cache[l] = f
 		}
+		iso = iso || f.iso
+		udf = udf || f.udf
 	}
 	return
 }

@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
 	"discforge/disc"
+	"discforge/internal/app"
+	"discforge/internal/transfer"
+	"discforge/mmc"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,11 +20,14 @@ type progressState struct {
 }
 
 var (
-	activity, sidePanel, moreButton H
-	taskID                          uint64
-	taskStart                       time.Time
-	current                         progressState
-	pendingProgress                 struct {
+	activity, sidePanel, moreButton, taskRow, cancelTask H
+	currentRate                                          app.Rate
+	running                                              *app.Task
+	closing                                              bool
+	taskID                                               uint64
+	taskStart                                            time.Time
+	current                                              progressState
+	pendingProgress                                      struct {
 		sync.Mutex
 		state progressState
 	}
@@ -52,6 +60,7 @@ func taskControls(active bool) {
 	for _, h := range []H{sidePanel, toolsRow, moreButton, bottomPanel, drive, label, format, primary, copyTo} {
 		enable(h, active)
 	}
+	visible(taskRow, !active)
 	visible(activity, !active)
 	if !active {
 		visible(bar, false)
@@ -65,8 +74,64 @@ func taskControls(active bool) {
 	redraw()
 }
 
+func bindWrite(d *mmc.Drive) {
+	d.Context = running.Context()
+	d.OnPhase = running.Enter
+	d.Progress = reportProgress
+}
+func requestStop(closeAfter bool) {
+	if running == nil {
+		return
+	}
+	phase := running.Phase()
+	if phase == transfer.Finalizing {
+		if closeAfter && confirm("光驱正在收尾，不能中断。完成后关闭窗口吗？") {
+			closing = true
+		}
+		return
+	}
+	if running.Context().Err() != nil {
+		if closeAfter {
+			closing = true
+		}
+		return
+	}
+	if phase == transfer.Writing {
+		if alarm(title, "停止写入可能损坏盘片或留下未关闭会话。将在完整记录块之间停止并同步缓存。", "继续写入", "停止写入", "") != 2 {
+			return
+		}
+	} else if phase == transfer.Maintenance {
+		if alarm(title, "这只停止等待，光驱可能仍在擦除或格式化。请勿断电、退盘或重复操作。", "继续等待", "停止等待", "") != 2 {
+			return
+		}
+	} else if closeAfter && !confirm("取消当前任务，等待清理完成后关闭窗口吗？") {
+		return
+	}
+	if !running.Cancel(phase) {
+		notify("任务阶段已变化，请重新确认。")
+		return
+	}
+	closing = closeAfter
+	notify("正在停止，请等待当前操作返回…")
+}
+func finishClose() {
+	if closing && !busy {
+		closing = false
+		if resetOK() {
+			iup.ExitLoop()
+		}
+	}
+}
 func beginTask(status string) {
 	busy = true
+	running = app.Start(context.Background(), transfer.Reading)
+	vol.Context = running.Context()
+	if d, ok := reader.(*mmc.Drive); ok {
+		d.Context = vol.Context
+	}
+	currentRate = app.Rate{}
+	cancelTask.SetAttribute("TITLE", "取消")
+	enable(cancelTask, true)
 	taskID++
 	taskStart = time.Now()
 	current = progressState{stage: status}
@@ -78,6 +143,12 @@ func beginTask(status string) {
 }
 
 func endTask() {
+	running.Finish()
+	running = nil
+	vol.Context = nil
+	if d, ok := reader.(*mmc.Drive); ok {
+		d.Context = nil
+	}
 	busy = false
 	taskControls(true)
 }
@@ -113,6 +184,7 @@ func updateActivity() {
 	pendingProgress.Unlock()
 	if current != p {
 		changedStage := current.stage != p.stage
+		currentRate.Update(time.Now(), p.done, changedStage || current.total != p.total)
 		current = p
 		if changedStage {
 			notify(p.stage)
@@ -125,6 +197,23 @@ func updateActivity() {
 	}
 	if time.Since(last) > 90*time.Second {
 		footer.SetAttribute("FGCOLOR", "190 45 30").SetAttribute("TITLE", "超过 90 秒未更新进度，请检查设备，写入时请勿断电。")
+	}
+	if running != nil {
+		phase := running.Phase()
+		title := "取消"
+		if phase == transfer.Maintenance {
+			title = "停止等待"
+		}
+		if phase == transfer.Finalizing {
+			title = "收尾中"
+		}
+		if running.Context().Err() != nil {
+			title = "正在停止"
+		}
+		if cancelTask.GetAttribute("TITLE") != title {
+			cancelTask.SetAttribute("TITLE", title)
+		}
+		enable(cancelTask, phase != transfer.Finalizing && running.Context().Err() == nil)
 	}
 	iup.Update(activity)
 }
@@ -149,6 +238,19 @@ func paintProgress(h H, _, _ float64) int {
 			n = current.total
 		}
 		detail = fmt.Sprintf("%s / %s    %d%%      %s", size(int(n)), size(int(current.total)), n*100/current.total, detail)
+		pct := fmt.Sprintf("%d%%", n*100/current.total)
+		if current.total == 65536 && (strings.Contains(current.stage, "格式化") || strings.Contains(current.stage, "擦除")) {
+			detail = pct + "    " + fmt.Sprintf("已用 %02d:%02d", seconds/60, seconds%60)
+		} else if rate, eta := currentRate.Estimate(time.Now(), n, current.total); rate > 0 {
+			detail = pct + "    " + size(int(rate)) + "/s"
+			if eta > 0 {
+				s := int(eta / time.Second)
+				detail += fmt.Sprintf("    剩余约 %02d:%02d:%02d", s/3600, s/60%60, s%60)
+			}
+		}
+		if dw, _ := iup.DrawGetTextSize(h, detail); dw+px(175) > w {
+			detail = pct
+		}
 		box(h, 0, y, int(int64(w)*n/current.total), trackH, accent)
 	} else {
 		// The drive supplies no percentage for discovery, flushing or closing.

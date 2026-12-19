@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -24,6 +25,20 @@ func SyncDir(dir string) error {
 func Replace(from, to string) error {
 	if err := os.Rename(from, to); err != nil {
 		return err
+	}
+	return SyncDir(filepath.Dir(to))
+}
+
+// Publish installs a checked file without racing a competing creator.
+func Publish(from, to string) error {
+	e := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+	if e == unix.ENOSYS || e == unix.EINVAL || e == unix.EOPNOTSUPP {
+		// A link is also exclusive. The caller removes its temporary name.
+		if err := os.Link(from, to); err != nil {
+			return err
+		}
+	} else if e != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: e}
 	}
 	return SyncDir(filepath.Dir(to))
 }

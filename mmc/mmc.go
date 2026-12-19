@@ -3,8 +3,10 @@ package mmc
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"discforge/disc"
+	"discforge/internal/transfer"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -30,6 +32,8 @@ func (e *shortTable) Error() string {
 var be = binary.BigEndian
 
 type Drive struct {
+	Context        context.Context
+	OnPhase        func(transfer.Phase) error
 	mu             sync.Mutex // owns the native descriptor during each command and Close
 	closed, locked bool
 	maxTransfer    int
@@ -167,12 +171,26 @@ func (d *Drive) get(op, mode byte, addr, n int) ([]byte, error) {
 	}
 	return b, e
 }
+
+var readBuffers = sync.Pool{New: func() any { return new([16 * B]byte) }}
+
 func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 || off > (1<<32)*B-int64(len(p)) {
 		return 0, io.ErrUnexpectedEOF
 	}
 	n := 0
+	var scratch *[16 * B]byte
+	defer func() {
+		if scratch != nil {
+			readBuffers.Put(scratch)
+		}
+	}()
 	for len(p) > 0 {
+		if !d.write {
+			if err := transfer.Err(d.Context); err != nil {
+				return n, err
+			}
+		}
 		first := int(off % B)
 		count := (len(p) + first + B - 1) / B
 		limit := 16
@@ -189,11 +207,26 @@ func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
 		c[0] = 0x28
 		be.PutUint32(c[2:], uint32(off/B))
 		be.PutUint16(c[7:], uint16(count))
-		b := make([]byte, count*B)
+		var b []byte
+		direct := first == 0 && len(p) >= count*B
+		if direct {
+			b = p[:count*B]
+		} else {
+			if scratch == nil {
+				scratch = readBuffers.Get().(*[16 * B]byte)
+			}
+			b = scratch[:count*B]
+			for i := range b {
+				b[i] = 0
+			}
+		}
 		if e := d.cmd(c, b, false); e != nil {
 			return n, e
 		}
-		l := copy(p, b[first:])
+		l := len(b)
+		if !direct {
+			l = copy(p, b[first:])
+		}
 		n += l
 		p = p[l:]
 		off += int64(l)
@@ -403,12 +436,15 @@ func (d *Drive) closeTrack(n int, final bool) error {
 	}
 	return d.cmd(cmd, nil, false)
 }
-func (d *Drive) transfer(stage string, blocks, total int, last *time.Time, status func(string)) {
+func (d *Drive) transfer(stage string, blocks, total int, last *transfer.Sampler, status func(string)) {
+	n, size := int64(blocks)*B, int64(total)*B
+	if !last.Due(n, size) {
+		return
+	}
 	if d.Progress != nil {
-		d.Progress(stage, int64(blocks)*B, int64(total)*B)
-	} else if status != nil && (blocks == total || time.Since(*last) >= time.Second) {
-		status(fmt.Sprintf("%s  %d%%", stage, 100*blocks/total))
-		*last = time.Now()
+		d.Progress(stage, n, size)
+	} else if status != nil && total > 0 {
+		status(fmt.Sprintf("%s  %d%%", stage, n*100/size))
 	}
 }
 
@@ -436,7 +472,7 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 		return e
 	}
 	if s.randomUDF != nil || !s.sameTarget(expect) {
-		return fmt.Errorf("盘片或写入位置已变化")
+		return fmt.Errorf("盘片或写入位置已变化：%w", ErrMediumChanged)
 	}
 	stat, e := f.Stat()
 	if e != nil {
@@ -481,13 +517,19 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 	if e = d.CheckRecordingMode(s); e != nil {
 		return e
 	}
+	if e = d.enter(transfer.Writing); e != nil {
+		return e
+	}
 	if e = d.setup(s, final, speed); e != nil {
 		return e
 	}
 	b := make([]byte, B*blocks)
-	last := time.Time{}
+	last := transfer.Sampler{}
 	d.transfer("正在写入光盘", 0, count, &last, progress)
 	for n := 0; n < count; n += blocks {
+		if e = d.checkpoint(n > 0); e != nil {
+			return e
+		}
 		if _, e = io.ReadFull(f, b); e != nil {
 			return e
 		}
@@ -496,6 +538,12 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 			return fmt.Errorf("写入扇区 %d 失败，可能已部分写入：%w", s.Next+n, e)
 		}
 		d.transfer("正在写入光盘", n+blocks, count, &last, progress)
+	}
+	if e = d.enter(transfer.Finalizing); e != nil {
+		if flushErr := d.flush(); flushErr != nil {
+			return flushErr
+		}
+		return fmt.Errorf("已同步写入数据，会话尚未关闭：%w", e)
 	}
 	progress("正在同步光驱缓存，请勿断电")
 	if e = d.cmd([]byte{0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil, false); e != nil {
@@ -510,7 +558,10 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 	if !verify && !s.Random() {
 		return nil
 	}
-	last = time.Time{}
+	if e = d.enter(transfer.Verifying); e != nil {
+		return fmt.Errorf("写入已结束，未回读校验：%w", e)
+	}
+	last = transfer.Sampler{}
 	d.transfer("正在回读校验光盘", 0, count, &last, progress)
 	if _, e = f.Seek(0, 0); e != nil {
 		return e
@@ -518,6 +569,9 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 	got := make([]byte, len(b))
 	hash := sha256.New()
 	for n := 0; n < count; n += blocks {
+		if e = d.checkpoint(false); e != nil {
+			return fmt.Errorf("已写入，未完成校验：%w", e)
+		}
 		if _, e = io.ReadFull(f, b); e != nil {
 			return e
 		}
@@ -536,6 +590,9 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 		d.transfer("正在回读校验光盘", n+blocks, count, &last, progress)
 	}
 	if s.Random() && s.Next > 0 {
+		if e = d.enter(transfer.Finalizing); e != nil {
+			return e
+		}
 		progress("校验完成，切换 ISO 目录")
 		if !bytes.Equal(hash.Sum(nil), expected[:]) {
 			return fmt.Errorf("校验数据与原始计划不同，未切换目录")
@@ -561,11 +618,14 @@ func (d *Drive) MaintenanceProgress(expect Status, erase bool, report func(strin
 		return e
 	}
 	if s.ReadOnly || s.Key != expect.Key || s.Profile != expect.Profile {
-		return fmt.Errorf("介质已更换")
+		return ErrMediumChanged
 	}
 	if erase {
 		if s.Profile != 0x0a && s.Profile != 0x14 {
 			return fmt.Errorf("快速擦除仅限 CD-RW / 顺序 DVD-RW")
+		}
+		if e = d.enter(transfer.Maintenance); e != nil {
+			return e
 		}
 		if e = d.cmd([]byte{0xa1, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil, false); e != nil {
 			return e
@@ -581,6 +641,9 @@ func (d *Drive) MaintenanceProgress(expect Status, erase bool, report func(strin
 	}
 	if int(t[2]) != s.Track || t[6]&0x40 != 0 || t[7]&2 == 0 || t[5]&trackDamage != 0 || be.Uint32(t[28:]) <= be.Uint32(t[8:]) {
 		return fmt.Errorf("末轨无有效记录，停止操作")
+	}
+	if e = d.enter(transfer.Finalizing); e != nil {
+		return e
 	}
 	return d.finish(s, false)
 }

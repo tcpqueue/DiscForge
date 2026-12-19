@@ -151,6 +151,7 @@ func (v *Volume) masterMetadata(f *os.File, m []int) {
 	q, e := OpenUDF(f, end)
 	check(e)
 	need(q.v.metadata && q.UDFRevision() == rev, "元数据分区版本校验失败")
+	q.Context = v.Context
 	verifyTree(v.Root, q, f, v.Progress)
 }
 func clearBytes(buf []byte) {

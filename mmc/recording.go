@@ -2,11 +2,12 @@ package mmc
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"discforge/internal/transfer"
 	"fmt"
 	"io"
 	"os"
-	"time"
 
 	"discforge/disc"
 )
@@ -121,7 +122,7 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 			}
 			r.plan = &p
 			h := sha256.New()
-			if _, e = io.CopyN(h, io.NewSectionReader(f, 0, int64(p.End-s.Next)*B), int64(p.End-s.Next)*B); e != nil {
+			if e = transfer.CopyN(v.Context, h, io.NewSectionReader(f, 0, int64(p.End-s.Next)*B), int64(p.End-s.Next)*B); e != nil {
 				return nil, e
 			}
 			copy(r.digest[:], h.Sum(nil))
@@ -141,7 +142,7 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 		if err != nil {
 			return nil, err
 		}
-		r.digest, err = trackDigest(f, info.Size())
+		r.digest, err = trackDigestContext(v.Context, f, info.Size())
 		if err != nil {
 			return nil, err
 		}
@@ -149,8 +150,11 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 	return r.prepared()
 }
 func trackDigest(f *os.File, size int64) (digest [32]byte, err error) {
+	return trackDigestContext(nil, f, size)
+}
+func trackDigestContext(ctx context.Context, f *os.File, size int64) (digest [32]byte, err error) {
 	h := sha256.New()
-	_, err = io.CopyN(h, io.NewSectionReader(f, 0, size), size)
+	err = transfer.CopyN(ctx, h, io.NewSectionReader(f, 0, size), size)
 	copy(digest[:], h.Sum(nil))
 	return
 }
@@ -195,7 +199,7 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 		return e
 	}
 	if !s.Random() || !s.sameTarget(r.target) {
-		return fmt.Errorf("介质或可用空间已改变")
+		return fmt.Errorf("介质或可用空间已改变：%w", ErrMediumChanged)
 	}
 	if e = s.CheckUDF(r.revision, r.final); e != nil {
 		return e
@@ -217,21 +221,30 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 	if d.maxTransfer > 0 && d.maxTransfer < s.block()*B {
 		return fmt.Errorf("光驱单次传输上限不足以写入完整记录块")
 	}
+	if e = d.enter(transfer.Writing); e != nil {
+		return e
+	}
 	if e = d.setup(s, false, speed); e != nil {
 		return e
 	}
 	block := s.block()
 	buf, got := make([]byte, block*B), make([]byte, block*B)
-	last := time.Time{}
+	last := transfer.Sampler{}
 	var digest [32]byte
 	for _, verify := range []bool{false, true} {
 		h := sha256.New()
 		msg := "正在写入光盘"
 		if verify {
+			if e = d.enter(transfer.Verifying); e != nil {
+				return e
+			}
 			msg = "正在回读校验光盘"
 		}
 		d.transfer(msg, 0, count, &last, status)
 		for off := 0; off < count; off += block {
+			if e = d.checkpoint(!verify && off > 0); e != nil {
+				return e
+			}
 			if _, e = r.stage.ReadAt(buf, int64(off)*B); e != nil {
 				return e
 			}
@@ -268,6 +281,9 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 		if e != nil || !again.sameTarget(s) {
 			return fmt.Errorf("原盘片或目录已改变，停止切换")
 		}
+	}
+	if e = d.enter(transfer.Finalizing); e != nil {
+		return e
 	}
 	status("校验完成，正在更新 UDF 备用锚点和主锚点，请勿断电")
 	// The primary anchor remains valid until both redundant copies have

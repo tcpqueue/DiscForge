@@ -69,3 +69,17 @@ func (d *Drive) Diagnostics() string {
 	}
 	return report.String()
 }
+
+// ModelName exposes the standard INQUIRY vendor/product fields only.
+func (d *Drive) ModelName() string {
+	b := make([]byte, 36)
+	if e := d.cmd([]byte{0x12, 0, 0, 0, 36, 0}, b, false); e != nil || b[0]&31 != 5 {
+		return ""
+	}
+	return strings.Join(strings.Fields(strings.Map(func(c rune) rune {
+		if c < 32 || c > 126 {
+			return ' '
+		}
+		return c
+	}, string(b[8:16])+" "+string(b[16:32]))), " ")
+}

@@ -80,7 +80,7 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (*Volume, error) {
 		recovered = true
 		mirror, x := readUDFTree(r, start, end, latest, l, d, true)
 		if x != nil {
-			return nil, fmt.Errorf("UDF 元数据：%v，镜像副本：%w", err, x)
+			return nil, fmt.Errorf("UDF 元数据：%w，镜像副本：%w", err, x)
 		}
 		return mirror, nil
 	}
@@ -103,7 +103,7 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (*Volume, error) {
 			v, x = openTree(rL, rD)
 		}
 		if x != nil {
-			return nil, fmt.Errorf("UDF 主目录：%v，备用目录：%w", e, x)
+			return nil, fmt.Errorf("UDF 主目录：%w，备用目录：%w", e, x)
 		}
 		recovered = true
 	}

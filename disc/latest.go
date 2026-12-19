@@ -8,7 +8,10 @@ import (
 // A combined tree is useful for recovery but may include files deliberately
 // removed in a later recording. Keep it separate from the append project.
 func ReadProject(r io.ReaderAt, starts []int, end int, recorded func(int, int) (int, error)) (*Volume, error) {
-	combined, err := ReadSessions(r, starts, end, recorded)
+	return signatureCache{}.readProject(r, starts, end, recorded)
+}
+func (cache signatureCache) readProject(r io.ReaderAt, starts []int, end int, recorded func(int, int) (int, error)) (*Volume, error) {
+	combined, err := cache.readSessions(r, starts, end, recorded)
 	if err != nil || !combined.Mixed || combined.Partial || len(starts) < 2 {
 		return combined, err
 	}
@@ -20,7 +23,7 @@ func ReadProject(r io.ReaderAt, starts []int, end int, recorded func(int, int) (
 		if i > 0 && pos <= starts[i-1] {
 			return combined, nil
 		}
-		iso, udf, e := ScanSessions(r, []int{pos})
+		iso, udf, e := cache.scan(r, []int{pos})
 		if e != nil {
 			return nil, e
 		}
@@ -100,7 +103,8 @@ func (v *Volume) CheckMedium(starts []int, end int, recorded func(int, int) (int
 	if !v.Writable() || len(starts) == 0 {
 		return fmt.Errorf("只读目录或无法确定末次文件系统")
 	}
-	iso, udf, e := ScanSessions(v.R, starts)
+	cache := signatureCache{}
+	iso, udf, e := cache.scan(v.R, starts)
 	if e != nil {
 		return e
 	}
@@ -108,7 +112,7 @@ func (v *Volume) CheckMedium(starts []int, end int, recorded func(int, int) (int
 		if v.historyTrack != len(starts) || v.historyEnd != end || v.Format != v.historyFormat {
 			return fmt.Errorf("混合盘会话已变化，请重新读取")
 		}
-		q, e := ReadProject(v.R, starts, end, recorded)
+		q, e := cache.readProject(v.R, starts, end, recorded)
 		if e != nil {
 			return e
 		}
@@ -118,5 +122,5 @@ func (v *Volume) CheckMedium(starts []int, end int, recorded func(int, int) (int
 	} else if (v.Format == "ISO" && !iso) || (v.Format == "UDF" && !udf) {
 		return fmt.Errorf("文件系统与原盘不一致")
 	}
-	return v.CheckAppend()
+	return v.checkAppend(cache)
 }

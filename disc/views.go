@@ -8,12 +8,15 @@ import (
 // A bridge presents the same files twice. Split histories instead need
 // independent roots. Never synthesize a writable session from partial views.
 func ReadSessions(r io.ReaderAt, starts []int, end int, recorded func(int, int) (int, error)) (*Volume, error) {
+	return signatureCache{}.readSessions(r, starts, end, recorded)
+}
+func (cache signatureCache) readSessions(r io.ReaderAt, starts []int, end int, recorded func(int, int) (int, error)) (*Volume, error) {
 	if len(starts) == 0 {
 		return nil, fmt.Errorf("没有数据轨道")
 	}
 	firstU, lastU, lastI := -1, -1, -1
 	for i, start := range starts {
-		iso, udf, e := ScanSessions(r, []int{start})
+		iso, udf, e := cache.scan(r, []int{start})
 		if e != nil {
 			return nil, e
 		}
@@ -28,7 +31,7 @@ func ReadSessions(r io.ReaderAt, starts []int, end int, recorded func(int, int) 
 		}
 	}
 	if firstU < 0 {
-		return Open(r, starts[len(starts)-1], end)
+		return cache.open(r, starts[len(starts)-1], end)
 	}
 	udfEnd := end
 	if lastI > lastU {
@@ -37,7 +40,7 @@ func ReadSessions(r io.ReaderAt, starts []int, end int, recorded func(int, int) 
 		}
 		before := lastU
 		for j := lastU + 1; j < lastI; j++ {
-			iso, _, e := ScanSessions(r, []int{starts[j]})
+			iso, _, e := cache.scan(r, []int{starts[j]})
 			if e != nil {
 				return nil, e
 			}

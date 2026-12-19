@@ -385,11 +385,6 @@ func listKey(h H, c int) int {
 		case 'a', 'A':
 			selectAll()
 			return iup.IGNORE
-		case 'z', 'Z':
-			if mode != copyMode {
-				undoEdit()
-			}
-			return iup.IGNORE
 
 		}
 	}
@@ -408,7 +403,7 @@ func listKey(h H, c int) int {
 	switch key {
 	case iup.K_DEL:
 		if mode != copyMode {
-			editSelection(false)
+			selectRemove()
 		}
 		return iup.IGNORE
 	case iup.K_CR:

@@ -2,6 +2,7 @@ package main
 
 import (
 	"discforge/disc"
+	"discforge/internal/app"
 	"discforge/mmc"
 	"fmt"
 	"github.com/gen2brain/iup-go/iup"
@@ -20,7 +21,7 @@ var rows []*disc.Node
 var sorting int
 var reverse, rendering, watching bool
 var logFile *os.File
-var historyEdits []snapshot
+var edits app.History[snapshot]
 
 type snapshot struct {
 	v     *disc.Volume
@@ -35,23 +36,20 @@ func snapshotNow() snapshot {
 	}
 	return a
 }
-func remember(a snapshot) {
-	if len(historyEdits) >= 12 {
-		historyEdits = historyEdits[1:]
-	}
-	historyEdits = append(historyEdits, a)
-	changed = true
-}
-func undoEdit() {
-	if busy || len(historyEdits) == 0 {
+func remember(a snapshot) { edits.Push(a); changed = true }
+func undoEdit()           { moveEdit(false) }
+func redoEdit()           { moveEdit(true) }
+func moveEdit(redo bool) {
+	if busy || mode == copyMode || redo && len(edits.Future) == 0 || !redo && len(edits.Past) == 0 {
 		return
 	}
-	a := historyEdits[len(historyEdits)-1]
-	historyEdits = historyEdits[:len(historyEdits)-1]
-	restoreSnapshot(a)
+	if a, ok := edits.Move(redo, snapshotNow()); ok {
+		restoreSnapshot(a)
+	}
 }
 func restoreSnapshot(a snapshot) {
 	vol = a.v
+	vol.Context = nil
 	changed = a.dirty
 	stack = []*disc.Node{vol.Root}
 	for _, p := range a.path {
@@ -227,14 +225,15 @@ func review(title, text string, ask bool) bool {
 		return iup.Button(name).SetAttribute("PADDING", pixels(14, 5)).SetCallback("ACTION", iup.ActionFunc(func(H) int { ok = y; return iup.CLOSE }))
 	}
 	copyBtn := btn("复制", func() { c := iup.Clipboard(); c.SetAttribute("TEXT", text); c.Destroy() })
-	var line H
-	if !ask {
-		line = row(copyBtn, iup.Fill(), done("关闭", false))
-	} else {
-		line = row(copyBtn, iup.Fill(), done("继续", true), done("取消", false))
+	cancel := done("关闭", false)
+	line := row(copyBtn, iup.Fill(), cancel)
+	if ask {
+		cancel.SetAttribute("TITLE", "取消")
+		iup.Insert(line, cancel, done("继续", true))
 	}
 	dlg := iup.Dialog(iup.Vbox(content, line).SetAttributes(layout("MARGIN=14x12,GAP=8"))).SetAttribute("TITLE", title).SetAttributes(layout("RASTERSIZE=700x390,PARENTDIALOG=main"))
 	defer dlg.Destroy()
+	dialogKeys(dlg, cancel, cancel)
 	popup(dlg, iup.CENTERPARENT, iup.CENTERPARENT)
 	return ok
 }
@@ -255,7 +254,7 @@ func addPaths(d *disc.Node, paths []string) {
 		return
 	}
 	a := snapshotNow()
-	task("正在检查文件和目录…", func() error { return d.Stage(paths) }, func() {
+	task("正在检查文件和目录…", func() error { return d.StageContext(vol.Context, paths) }, func() {
 		remember(a)
 		if d != at() {
 			stack = append(stack, d)

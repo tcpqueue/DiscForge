@@ -1,6 +1,9 @@
 package disc
 
-import "io"
+import (
+	"discforge/internal/transfer"
+	"io"
+)
 
 // Progress reports bytes committed to a stage, never an estimate of the
 // whole job. A zero total means the stage has no measurable byte count.
@@ -13,6 +16,7 @@ func (p Progress) Stage(name string) {
 }
 
 type Meter struct {
+	sampler     transfer.Sampler
 	report      Progress
 	stage       string
 	done, total int64
@@ -42,6 +46,8 @@ func (t tracked) Write(b []byte) (int, error) {
 	n, err := t.Writer.Write(b)
 	m := t.meter
 	m.done += int64(n)
-	m.report(m.stage, m.done, m.total)
+	if m.sampler.Due(m.done, m.total) {
+		m.report(m.stage, m.done, m.total)
+	}
 	return n, err
 }

@@ -4,7 +4,6 @@ import (
 	"discforge/disc"
 	"discforge/internal/storage"
 	"encoding/binary"
-	"fmt"
 	"github.com/gen2brain/iup-go/iup"
 	"net/url"
 	"os"
@@ -28,14 +27,14 @@ func dragFile() []byte {
 	// Keep dispatching paint and input events while the worker stages them.
 	beginTask("正在准备拖出的文件…")
 	modalDepth++
-	defer func() { modalDepth--; endTask(); refresh() }()
+	defer func() { modalDepth--; endTask(); refresh(); finishClose() }()
 	var dir string
 	result := make(chan error, 1)
 	go func() {
 		var err error
 		defer func() {
 			if x := recover(); x != nil {
-				err = fmt.Errorf("%v", x)
+				err = workerError(x)
 			}
 			result <- err
 		}()
@@ -102,7 +101,7 @@ func stageDrag(nodes []*disc.Node) (string, error) {
 	}()
 	meter := exportMeter(nodes)
 	for _, n := range nodes {
-		if err = n.ExportTo(vol.R, dir, meter); err != nil {
+		if err = n.ExportContext(vol.Context, vol.R, dir, meter); err != nil {
 			return "", err
 		}
 	}

@@ -313,6 +313,7 @@ func rrInfo(r io.ReaderAt, tail []byte, depth int, budget *int, modified *time.T
 	return a
 }
 func OpenISO(r io.ReaderAt, start int) (v *Volume, err error) {
+	defer classifyParse(&err)
 	defer caught(&err)
 	v = New("ISO", "")
 	v.R = r

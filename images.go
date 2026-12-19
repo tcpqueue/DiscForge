@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"discforge/disc"
 	"discforge/internal/storage"
+	"discforge/internal/transfer"
 	"discforge/mmc"
 	"fmt"
 	"io"
@@ -40,7 +42,21 @@ func (r *imageSource) check() error {
 	return nil
 }
 
+type scanReader struct {
+	ctx context.Context
+	io.ReaderAt
+}
+
+func (s scanReader) ReadAt(p []byte, off int64) (int, error) {
+	if e := transfer.Err(s.ctx); e != nil {
+		return 0, e
+	}
+	return s.ReaderAt.ReadAt(p, off)
+}
 func loadImage(p string) (q *disc.Volume, f *imageSource, e error) {
+	return loadImageContext(nil, p)
+}
+func loadImageContext(ctx context.Context, p string) (q *disc.Volume, f *imageSource, e error) {
 	info, err := os.Stat(p)
 	if err != nil {
 		return nil, nil, err
@@ -58,7 +74,11 @@ func loadImage(p string) (q *disc.Volume, f *imageSource, e error) {
 	}
 	if e == nil {
 		f = &imageSource{file, st}
-		q, e = disc.Open(f, 0, int(st.Size()/disc.B))
+		q, e = disc.Open(scanReader{ctx, f}, 0, int(st.Size()/disc.B))
+		if e == nil {
+			q.R = f
+			e = transfer.Err(ctx)
+		}
 		if e == nil {
 			e = f.check()
 		}
@@ -78,6 +98,9 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 		return "", fmt.Errorf("仅支持普通 ISO 镜像原位追加")
 	}
 	st := r.info
+	if e := transfer.Err(v.Context); e != nil {
+		return "", e
+	}
 	if e := r.check(); e != nil {
 		return "", e
 	}
@@ -92,12 +115,7 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 	if e != nil {
 		return "", e
 	}
-	peak := int64(start)*disc.B + delta
-	if delta > st.Size() {
-		peak += delta
-	} else {
-		peak += st.Size()
-	}
+	peak := int64(start)*disc.B + delta + st.Size()
 	if e = storage.Check(filepath.Dir(p), peak); e != nil {
 		return "", e
 	}
@@ -120,6 +138,9 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 		return "", fmt.Errorf("追加后的目录验证失败")
 	}
 	check := func() error {
+		if e := transfer.Err(v.Context); e != nil {
+			return e
+		}
 		if e := r.check(); e != nil {
 			return e
 		}
@@ -143,7 +164,7 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 		return "", e
 	}
 	backup = out.Name()
-	_, e = io.CopyN(v.Progress.Start("正在备份原镜像", st.Size()).Track(out), io.NewSectionReader(r, 0, st.Size()), st.Size())
+	e = transfer.CopyN(v.Context, v.Progress.Start("正在备份原镜像", st.Size()).Track(out), io.NewSectionReader(r, 0, st.Size()), st.Size())
 	if e == nil {
 		e = out.Sync()
 	}
