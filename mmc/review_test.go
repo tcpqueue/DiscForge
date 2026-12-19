@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 )
 
 func revFile(t *testing.T, blocks int) *os.File {
@@ -257,5 +258,47 @@ func TestReviewClosedCD(t *testing.T) {
 	s, e := d.Probe()
 	if e != nil || !s.ReadOnly || s.Writable() == nil {
 		t.Fatal(e, s)
+	}
+}
+
+func TestReviewMaintenanceProgress(t *testing.T) {
+	d, m := makeTestMedium(0x1a)
+	first := true
+	reads := 0
+	d.mock = func(c, b []byte, out bool) error {
+		switch c[0] {
+		case 0:
+			if first {
+				first = false
+				return &driveWait{"format", 32768}
+			}
+			return nil
+		case 0x51:
+			reads++
+			if e := m.command(c, b, out); e != nil {
+				return e
+			}
+			if reads == 1 {
+				b[7] = 2
+			} else {
+				b[7] = 3
+			}
+			return nil
+		}
+		return m.command(c, b, out)
+	}
+	var events []string
+	d.Progress = func(stage string, done, total int64) {
+		if done != 32768 || total != 65536 {
+			t.Fatal(done, total)
+		}
+		events = append(events, "progress")
+	}
+	err := d.waitMaintenance(Status{Profile: 0x1a}, false, func(msg string) { events = append(events, "report") }, time.Now().Add(time.Second), 0)
+	if err != nil || reads < 3 || fmt.Sprint(events) != "[progress report]" {
+		t.Fatal(err, reads, events)
+	}
+	if d.waitMaintenance(Status{}, false, func(string) {}, time.Now().Add(-time.Second), 0) == nil {
+		t.Fatal("deadline")
 	}
 }

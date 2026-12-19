@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -51,7 +52,14 @@ func check(e error) {
 }
 func caught(e *error) {
 	if x := recover(); x != nil {
-		*e = fmt.Errorf("%v", x)
+		switch cause := x.(type) {
+		case runtime.Error:
+			*e = fmt.Errorf("处理镜像或目录时发生内部错误，操作已停止")
+		case error:
+			*e = cause
+		default:
+			*e = fmt.Errorf("%v", x)
+		}
 	}
 }
 func blocks(n int) int { return int((int64(n) + B - 1) / B) }

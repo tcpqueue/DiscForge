@@ -87,8 +87,9 @@ func (d *Drive) waitMaintenance(s Status, blank bool, report func(string), deadl
 		if waiting.progress >= 0 {
 			if d.Progress != nil {
 				d.Progress(stage, int64(waiting.progress), 65536)
+			} else {
+				report(fmt.Sprintf("%s %d%%", stage, waiting.progress*100/65536))
 			}
-			report(fmt.Sprintf("%s %d%%", stage, waiting.progress*100/65536))
 		} else {
 			report(stage + "，等待光驱就绪")
 		}

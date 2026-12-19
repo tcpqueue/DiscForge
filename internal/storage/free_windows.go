@@ -2,6 +2,7 @@ package storage
 
 import (
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -10,15 +11,27 @@ var kernel = syscall.NewLazyDLL("kernel32.dll")
 var getFree = kernel.NewProc("GetDiskFreeSpaceExW")
 var moveFile = kernel.NewProc("MoveFileExW")
 
-func available(dir string) (uint64, error) {
-	path, e := filepath.Abs(dir)
+// Win32 APIs called directly do not get the os package's extended-path
+// conversion. Use an absolute path, including for Windows 7 and UNC shares.
+func winPath(path string, dir bool) (*uint16, error) {
+	abs, e := filepath.Abs(path)
 	if e != nil {
-		return 0, e
+		return nil, e
 	}
-	if path[len(path)-1] != '\\' {
-		path += "\\"
+	if len(abs) >= 248 && !strings.HasPrefix(abs, `\\?\`) && !strings.HasPrefix(abs, `\\.\`) {
+		if strings.HasPrefix(abs, `\\`) {
+			abs = `\\?\UNC\` + abs[2:]
+		} else {
+			abs = `\\?\` + abs
+		}
 	}
-	p, e := syscall.UTF16PtrFromString(path)
+	if dir && !strings.HasSuffix(abs, `\`) {
+		abs += `\`
+	}
+	return syscall.UTF16PtrFromString(abs)
+}
+func available(dir string) (uint64, error) {
+	p, e := winPath(dir, true)
 	if e != nil {
 		return 0, e
 	}
@@ -32,11 +45,11 @@ func available(dir string) (uint64, error) {
 // Windows flushes the file handle before closing and uses a write-through rename.
 func SyncDir(dir string) error { return nil }
 func Replace(from, to string) error {
-	a, e := syscall.UTF16PtrFromString(from)
+	a, e := winPath(from, false)
 	if e != nil {
 		return e
 	}
-	b, e := syscall.UTF16PtrFromString(to)
+	b, e := winPath(to, false)
 	if e != nil {
 		return e
 	}
