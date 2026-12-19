@@ -219,6 +219,9 @@ func editSelection(hide bool) {
 	}
 }
 func review(title, text string, ask bool) bool {
+	if hiddenWait {
+		return false
+	}
 	ok := false
 	content := iup.Text().SetAttributes("MULTILINE=YES,READONLY=YES,EXPAND=YES,SCROLLBAR=YES").SetAttribute("VALUE", text)
 	done := func(name string, y bool) H {
@@ -352,6 +355,9 @@ func wireList() {
 	win.SetCallback("DROPFILES_CB", drop)
 }
 func openFolder(p string) {
+	if hiddenWait {
+		return
+	}
 	cmd := exec.Command("xdg-open", p)
 	if runtime.GOOS == "windows" {
 		cmd = exec.Command("explorer.exe", p)

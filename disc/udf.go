@@ -316,12 +316,12 @@ func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
 	defer classifyParse(&err)
 	return openUDFAt(r, start, end, false)
 }
-func readUDFTree(r io.ReaderAt, start, end int, latest bool, l, d []byte, mirror bool) (vol *Volume, err error) {
+func readUDFTree(r *udfTreeReader, start, end int, latest bool, l, d []byte, mirror bool) (vol *Volume, err error) {
 	defer classifyParse(&err)
 	defer caught(&err)
 	v := &vat{recordedEnd: end, extentBudget: 1 << 20, base: u(d, 188), limit: u(d, 192), identity: map[*Node]int{}, plain: u(l, 268) == 1}
 	vol = New("UDF", decode(l[84:84+int(l[211])]))
-	vol.R = r
+	vol.R = r.ReaderAt
 	vol.Start = start
 	v.revision = h(l, 240)
 	if start > 0 && !latest {
@@ -379,11 +379,9 @@ func readUDFTree(r io.ReaderAt, start, end int, latest bool, l, d []byte, mirror
 	}
 	v.root = u(f, 404)
 	seen := map[int]bool{}
-	budget := 128 << 20
 	var walk func(*Node, int, int, int)
 	walk = func(n *Node, id, part, depth int) {
-		budget -= B
-		need(depth < 100 && budget > 0, "UDF 目录过大")
+		need(depth < 100, "UDF 目录过深")
 		q := v.entry(r, id, part)
 		n.id = id
 		off := 160
@@ -407,8 +405,6 @@ func readUDFTree(r io.ReaderAt, start, end int, latest bool, l, d []byte, mirror
 		need(!seen[id], "UDF 目录循环")
 		seen[id] = true
 		b := v.payload(r, q, nil, part)
-		budget -= len(b)
-		need(budget >= 0, "UDF 目录过大")
 		for len(b) > 0 {
 			need(len(b) >= 38 && h(b, 0) == 257, "UDF 目录项无效")
 			i := 38 + h(b, 36)

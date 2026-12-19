@@ -56,7 +56,7 @@ Priority: optional
 Architecture: $arch
 Maintainer: DiscForge Project <tcpqueue@users.noreply.github.com>
 Homepage: https://github.com/tcpqueue/DiscForge
-Recommends: pkexec, udisks2, fonts-noto-cjk
+Recommends: pkexec | policykit-1, udisks2, fonts-noto-cjk
 Depends: libgtk-3-0, libx11-6, libglib2.0-0, libc6
 Description: ISO9660 and UDF desktop image editor and optical writer
  Native GTK desktop with offline image editing and direct MMC recording.

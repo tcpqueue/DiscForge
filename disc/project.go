@@ -20,6 +20,7 @@ import (
 // All offsets are reconstructed in order; a draft is always a new project.
 const projectMagic = "DFPROJ1\n"
 const maxIndex = 32 << 20
+const maxDraftEntries = 150000
 
 type draftPart struct {
 	off int64
@@ -81,7 +82,7 @@ func (v *Volume) SaveProject(path string) (err error) {
 	var total int64
 	var walk func(*Node, int, int)
 	walk = func(n *Node, parent, depth int) {
-		need(depth <= 100 && len(nodes) < 150000, "草稿层级或项目数过多")
+		need(depth <= 100 && len(nodes) < maxDraftEntries, "草稿层级或项目数过多")
 		check(transfer.Err(v.Context))
 		need(n.Size >= 0 && int64(n.Size) <= 1<<43, "草稿文件过大")
 		if n != v.Root {
@@ -141,6 +142,54 @@ func (v *Volume) SaveProject(path string) (err error) {
 	check(transfer.Err(v.Context))
 	return storage.Publish(f.Name(), path)
 }
+
+// Decode the array incrementally. The byte limit alone cannot bound the
+// number of Go structs allocated for compact JSON values such as null.
+func decodeDraftIndex(ctx context.Context, r io.Reader) draftIndex {
+	d := json.NewDecoder(r)
+	d.DisallowUnknownFields()
+	expect := func(delim json.Delim) {
+		t, err := d.Token()
+		check(err)
+		need(t == delim, "无效草稿目录结构")
+	}
+	var idx draftIndex
+	expect('{')
+	seen := make(map[string]bool)
+	for d.More() {
+		t, err := d.Token()
+		check(err)
+		key, ok := t.(string)
+		need(ok && !seen[key], "草稿目录字段无效或重复")
+		seen[key] = true
+		switch key {
+		case "Format":
+			check(d.Decode(&idx.Format))
+		case "Label":
+			check(d.Decode(&idx.Label))
+		case "Revision":
+			check(d.Decode(&idx.Revision))
+		case "Entries":
+			expect('[')
+			for d.More() {
+				check(transfer.Err(ctx))
+				need(len(idx.Entries) < maxDraftEntries, "草稿项目数过多")
+				var entry *draftEntry
+				check(d.Decode(&entry))
+				need(entry != nil, "草稿目录项不能为空")
+				idx.Entries = append(idx.Entries, *entry)
+			}
+			expect(']')
+		default:
+			need(false, "未知草稿目录字段")
+		}
+	}
+	expect('}')
+	_, err := d.Token()
+	need(err == io.EOF && len(idx.Entries) > 0, "草稿目录为空或有多余数据")
+	return idx
+}
+
 func LoadProject(ctx context.Context, path string, p Progress) (v *Volume, err error) {
 	defer classifyParse(&err)
 	defer caught(&err)
@@ -171,14 +220,11 @@ func LoadProject(ctx context.Context, path string, p Progress) (v *Volume, err e
 	check(e)
 	sum := sha256.Sum256(b)
 	need(bytes.Equal(sum[:], tail[4:]), "草稿目录校验失败")
-	var idx draftIndex
-	need(bytes.Count(b, []byte{'{'}) <= 150001, "草稿目录过大")
-	check(json.Unmarshal(b, &idx))
+	idx := decodeDraftIndex(ctx, bytes.NewReader(b))
 	need(idx.Format == "ISO" && idx.Revision == 0 || idx.Format == "UDF" && knownRevision(idx.Revision), "无效草稿格式")
 	v = New(idx.Format, idx.Label)
 	v.newRevision = idx.Revision
 	check(v.ValidateLabel())
-	need(len(idx.Entries) > 0 && len(idx.Entries) <= 150000, "无效草稿项目数")
 	var nodes []*Node
 	var depths []int
 	off := int64(8)

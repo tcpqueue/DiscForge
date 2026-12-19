@@ -32,14 +32,14 @@ func (e *shortTable) Error() string {
 var be = binary.BigEndian
 
 type Drive struct {
-	Context        context.Context
-	OnPhase        func(transfer.Phase) error
-	mu             sync.Mutex // owns the native descriptor during each command and Close
-	closed, locked bool
-	maxTransfer    int
-	File           *os.File
-	Path           string
-	write          bool
+	Context                  context.Context
+	OnPhase                  func(transfer.Phase) error
+	mu                       sync.Mutex // owns the native descriptor during each command and Close
+	closed, locked, released bool
+	maxTransfer              int
+	File                     *os.File
+	Path                     string
+	write                    bool
 	// Optional byte counters. The string callback remains available to CLI clients.
 	Progress func(stage string, done, total int64)
 	mock     func([]byte, []byte, bool) error
@@ -68,8 +68,15 @@ func removal(prevent bool) []byte {
 	}
 	return c
 }
+func (d *Drive) canWrite() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.write && !d.closed && !d.released
+}
+
+// Called by Open before the handle is shared.
 func (d *Drive) protectTray() (*Drive, error) {
-	if d.write {
+	if d.canWrite() {
 		if e := d.cmd(removal(true), nil, false); e != nil {
 			d.Close()
 			return nil, fmt.Errorf("无法锁定光盘，已停止操作：%w", e)
@@ -81,7 +88,7 @@ func (d *Drive) protectTray() (*Drive, error) {
 func (d *Drive) cmd(c, b []byte, out bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
+	if d.closed || d.released {
 		return os.ErrClosed
 	}
 	return d.commandLocked(c, b, out)
@@ -190,7 +197,7 @@ func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
 		}
 	}()
 	for len(p) > 0 {
-		if !d.write {
+		if !d.canWrite() {
 			if err := transfer.Err(d.Context); err != nil {
 				return n, err
 			}
@@ -416,7 +423,7 @@ func (d *Drive) Probe() (s Status, err error) {
 func (d *Drive) Eject() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
+	if d.closed || d.released {
 		return os.ErrClosed
 	}
 	if d.locked {
@@ -424,7 +431,10 @@ func (d *Drive) Eject() error {
 			return err
 		}
 		d.locked = false
-		d.write = false
+		// Revoke the handle even if the following eject command fails.
+		// cmd checks this under the same lock, including for writers
+		// that passed their initial permission check before this call.
+		d.released = true
 	}
 	return d.commandLocked([]byte{0x1b, 0, 0, 0, 2, 0}, nil, false)
 }
@@ -465,7 +475,7 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 	if f == nil {
 		return fmt.Errorf("缺少刻录文件")
 	}
-	if !d.write {
+	if !d.canWrite() {
 		return fmt.Errorf("未独占光驱")
 	}
 	s, e := d.Probe()
@@ -635,7 +645,7 @@ func (d *Drive) MaintenanceProgress(expect Status, erase bool, report func(strin
 	if report == nil {
 		report = func(string) {}
 	}
-	if !d.write {
+	if !d.canWrite() {
 		return fmt.Errorf("需要独占访问")
 	}
 	s, e := d.Probe()

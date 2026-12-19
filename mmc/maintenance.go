@@ -37,8 +37,15 @@ func waitSense(s []byte, msg string) *driveWait {
 			if end > len(s) || end > 8+int(s[7]) {
 				break
 			}
-			if end-i == 8 && (s[i] == 0x0a || s[i] == 2 && s[i+4]&128 != 0) {
-				progress = int(be.Uint16(s[i+6:]))
+			if end-i == 8 {
+				switch s[i] {
+				case 0x02: // Sense-key-specific: SKSV, progress, reserved.
+					if s[i+4]&0x80 != 0 {
+						progress = int(be.Uint16(s[i+5 : i+7]))
+					}
+				case 0x0a: // Progress indication occupies the last two bytes.
+					progress = int(be.Uint16(s[i+6 : end]))
+				}
 			}
 			i = end
 		}

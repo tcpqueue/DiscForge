@@ -15,8 +15,9 @@ import (
 // We only reclaim a private tree if a matching per-user journal and marker
 // survived a crash. We do not sweep files by extension, age or prefix alone.
 type Lease struct {
-	Dir  string
-	file *os.File
+	Dir    string
+	file   *os.File
+	record string
 }
 
 func ledger() (string, error) {
@@ -57,7 +58,10 @@ func leaseAt(journal, base string) (*Lease, error) {
 	}
 	id, secret := hex.EncodeToString(key[:16]), hex.EncodeToString(key[16:])
 	path := filepath.Join(base, "discforge.work-"+id)
-	f, e := os.OpenFile(filepath.Join(journal, id), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	// Cleaners only enumerate 32-digit records. Keep the same handle
+	// locked across publication, so cleanAt can never win the first lock.
+	record := filepath.Join(journal, id)
+	f, e := openRecord(record+".pending", true)
 	if e != nil {
 		return nil, e
 	}
@@ -77,15 +81,23 @@ func leaseAt(journal, base string) (*Lease, error) {
 	if e = f.Sync(); e != nil {
 		return nil, e
 	}
+	if e = Publish(f.Name(), record); e != nil {
+		return nil, e
+	}
+	// Publish can use an exclusive hard link on older Linux kernels.
+	_ = os.Remove(f.Name())
 	if e = os.Mkdir(path, 0700); e != nil {
+		_ = os.Remove(record)
 		return nil, e
 	}
 	if e = os.WriteFile(filepath.Join(path, ".owner"), []byte(secret), 0600); e != nil {
-		os.Remove(path)
+		_ = os.Remove(filepath.Join(path, ".owner"))
+		_ = os.Remove(path)
+		_ = os.Remove(record)
 		return nil, e
 	}
 	ready = true
-	return &Lease{path, f}, nil
+	return &Lease{Dir: path, file: f, record: record}, nil
 }
 func (l *Lease) Close() error {
 	if l == nil || l.file == nil {
@@ -93,15 +105,15 @@ func (l *Lease) Close() error {
 	}
 	f := l.file
 	l.file = nil
-	e := reclaim(f)
-	f.Close()
+	e := reclaim(f, filepath.Base(l.record))
+	// Unpublish before dropping the lock. A concurrent cleaner may
+	// have opened this record but must not take it over on release.
 	if e == nil {
-		e = os.Remove(f.Name())
+		e = os.Remove(l.record)
 	}
-	return e
+	return errors.Join(e, f.Close())
 }
-func reclaim(f *os.File) error {
-	id := filepath.Base(f.Name())
+func reclaim(f *os.File, id string) error {
 	buf, err := io.ReadAll(io.LimitReader(io.NewSectionReader(f, 0, 1<<16), 1<<16))
 	if err != nil {
 		return err
@@ -147,7 +159,7 @@ func cleanAt(dir string) {
 		if _, e := hex.DecodeString(name); e != nil {
 			continue
 		}
-		f, e := os.OpenFile(filepath.Join(dir, name), os.O_RDWR, 0)
+		f, e := openRecord(filepath.Join(dir, name), false)
 		if e != nil {
 			continue
 		}
@@ -155,7 +167,7 @@ func cleanAt(dir string) {
 			f.Close()
 			continue
 		}
-		l := Lease{file: f}
+		l := Lease{file: f, record: f.Name()}
 		_ = l.Close()
 	}
 }

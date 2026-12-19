@@ -113,7 +113,7 @@ func (d *Drive) finish(s Status, final bool) error {
 }
 func (d *Drive) flush() error { return d.cmd([]byte{0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil, false) }
 func (d *Drive) writeBlocks(l int, b []byte) error {
-	if !d.write || l < 0 || len(b)%B != 0 || len(b) == 0 || len(b) > 32*B {
+	if !d.canWrite() || l < 0 || len(b)%B != 0 || len(b) == 0 || len(b) > 32*B {
 		return fmt.Errorf("写入参数错误")
 	}
 	c := []byte{0x2a, 0, 0, 0, 0, 0, 0, 0, byte(len(b) / B), 0}
@@ -256,7 +256,7 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 	if progress == nil {
 		progress = func(string) {}
 	}
-	if !d.write || !expect.Random() {
+	if !d.canWrite() || !expect.Random() {
 		return fmt.Errorf("未取得可擦写盘独占访问权")
 	}
 	s, e := d.Probe()

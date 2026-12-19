@@ -44,6 +44,11 @@ func storePreferences() error {
 	return v.Save()
 }
 func setStage(dir string) error {
+	// The setting is disabled under an environment override. A missing
+	// saved location must not prevent changing unrelated preferences.
+	if os.Getenv("DISCFORGE_TEMP") != "" {
+		return nil
+	}
 	if dir != "" {
 		if !filepath.IsAbs(dir) {
 			return fmt.Errorf("请选择绝对路径")

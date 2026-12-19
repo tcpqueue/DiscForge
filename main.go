@@ -54,11 +54,17 @@ func cancelButton() H {
 	return iup.Button("取消").SetCallback("ACTION", iup.ActionFunc(func(H) int { return iup.CLOSE }))
 }
 func popup(d H, x, y int) {
+	if hiddenWait {
+		return
+	}
 	modalDepth++
 	defer func() { modalDepth-- }()
 	iup.Popup(d, x, y)
 }
 func alarm(caption, msg, a, b, c string) int {
+	if hiddenWait {
+		return 0
+	}
 	modalDepth++
 	defer func() { modalDepth-- }()
 	return iup.Alarm(caption, msg, a, b, c)
@@ -689,7 +695,7 @@ func recoverNames() {
 		return nil
 	}, func() {
 		if count > 0 {
-			if !review("名称恢复预览", strings.Join(preview, "\n"), true) {
+			if closing || !review("名称恢复预览", strings.Join(preview, "\n"), true) {
 				restoreSnapshot(before)
 				return
 			}

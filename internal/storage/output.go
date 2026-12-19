@@ -11,6 +11,12 @@ import (
 // Output publishes a complete new file with no replacement, even if a second
 // process creates the chosen name while the producer runs.
 func Output(ctx context.Context, p string, write func(io.Writer) error) error {
+	return VerifiedOutput(ctx, p, write, nil)
+}
+
+// VerifiedOutput keeps the requested name unavailable until the flushed
+// temporary file has passed readback. The verifier reads via ReadAt.
+func VerifiedOutput(ctx context.Context, p string, write func(io.Writer) error, verify func(*os.File) error) error {
 	if e := NewPath(p); e != nil {
 		return e
 	}
@@ -25,6 +31,14 @@ func Output(ctx context.Context, p string, write func(io.Writer) error) error {
 	}
 	if e = f.Sync(); e != nil {
 		return e
+	}
+	if verify != nil {
+		if e = transfer.Err(ctx); e != nil {
+			return e
+		}
+		if e = verify(f); e != nil {
+			return e
+		}
 	}
 	if e = f.Close(); e != nil {
 		return e

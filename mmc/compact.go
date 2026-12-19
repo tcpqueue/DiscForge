@@ -35,7 +35,7 @@ func (d *Drive) Confirm(s Status) error {
 // the first generation of the replacement has been prepared and verified.
 // Never discard the raw backup (including hidden/deleted data).
 func (d *Drive) Compact(s Status, path string, stage *os.File, status func(string)) (int64, error) {
-	if !d.write || !s.CanCompact() || stage == nil {
+	if !d.canWrite() || !s.CanCompact() || stage == nil {
 		return 0, fmt.Errorf("需要独占访问映刻可追加的随机 UDF 卷")
 	}
 	if e := d.Confirm(s); e != nil {
@@ -70,8 +70,22 @@ func (d *Drive) Compact(s Status, path string, stage *os.File, status func(strin
 		return 0, e
 	}
 	progress := disc.Progress(d.Progress)
-	e = storage.Output(d.Context, path, func(out io.Writer) error {
+	var checked os.FileInfo
+	e = storage.VerifiedOutput(d.Context, path, func(out io.Writer) error {
 		return transfer.CopyN(d.Context, progress.Start("正在备份整张光盘", total).Track(out), io.NewSectionReader(d, 0, total), total)
+	}, func(tmp *os.File) error {
+		info, err := tmp.Stat()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() != total {
+			return fmt.Errorf("备份长度无效")
+		}
+		if err = disc.CompareSectors(d.Context, d, total, tmp, info.Size(), progress); err != nil {
+			return fmt.Errorf("备份与原盘比对失败：%w", err)
+		}
+		checked = info
+		return nil
 	})
 	if e != nil {
 		return 0, e
@@ -85,11 +99,8 @@ func (d *Drive) Compact(s Status, path string, stage *os.File, status func(strin
 	if e != nil {
 		return 0, e
 	}
-	if !info.Mode().IsRegular() || info.Size() != total {
-		return 0, fmt.Errorf("备份长度无效")
-	}
-	if e = disc.CompareSectors(d.Context, d, total, f, total, progress); e != nil {
-		return 0, fmt.Errorf("备份与原盘比对失败：%w", e)
+	if !os.SameFile(checked, info) || !info.ModTime().Equal(checked.ModTime()) || info.Size() != total {
+		return 0, fmt.Errorf("备份文件已改变，取消整理")
 	}
 	q.Context, q.Progress, q.R = d.Context, progress, f
 	blank := Status{Profile: s.Profile, Valid: true, Total: s.Total, Free: s.Total}

@@ -160,7 +160,7 @@ func trackDigestContext(ctx context.Context, f *os.File, size int64) (digest [32
 }
 
 func (d *Drive) WriteRecording(r *Recording, speed int, verify bool, status func(string)) error {
-	if !d.write || r == nil || r.stage == nil {
+	if !d.canWrite() || r == nil || r.stage == nil {
 		return fmt.Errorf("需要独占光驱和完整写入计划")
 	}
 	// Refuse truncated, extended or modified temporary tracks before the first

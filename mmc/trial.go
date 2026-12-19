@@ -55,7 +55,7 @@ func (d *Drive) restoreMode(prev []byte) error {
 // TrialRecording uses a real drive and a verified staging plan. It never
 // requests track/session closure, ejection or a fallback to real recording.
 func (d *Drive) TrialRecording(r *Recording, speed int, report func(string)) (err error) {
-	if !d.write || r == nil || r.stage == nil || r.staged == nil || r.plan != nil {
+	if !d.canWrite() || r == nil || r.stage == nil || r.staged == nil || r.plan != nil {
 		return fmt.Errorf("需要独占光驱和有效的顺序试写计划")
 	}
 	if e := d.CheckTrial(r.target); e != nil {

@@ -45,6 +45,23 @@ func readSequence(r io.ReaderAt, anchor []byte, off, start, end int) (l, d []byt
 	return l, d, nil
 }
 
+// Count physical sectors requested while decoding metadata, including
+// continuations, VAT, small fragmented directories and all recovery attempts.
+// Once the tree is open, streaming file data uses the original ReaderAt.
+type udfTreeReader struct {
+	io.ReaderAt
+	remaining int
+}
+
+func (r *udfTreeReader) ReadAt(p []byte, off int64) (int, error) {
+	n := blocks(len(p))
+	if n > r.remaining {
+		return 0, fmt.Errorf("UDF 目录和分配表读取量过大")
+	}
+	r.remaining -= n
+	return r.ReaderAt.ReadAt(p, off)
+}
+
 // Use only the current session and its exact recorded end. In particular,
 // a damaged final VAT never authorizes walking backwards to an older one.
 func openUDFAt(r io.ReaderAt, start, end int, latest bool) (*Volume, error) {
@@ -71,14 +88,15 @@ func openUDFAt(r io.ReaderAt, start, end int, latest bool) (*Volume, error) {
 			return nil, fmt.Errorf("找不到有效的 UDF 锚点：%w", e)
 		}
 	}
+	tree := &udfTreeReader{ReaderAt: r, remaining: (128 << 20) / B}
 	openTree := func(l, d []byte) (*Volume, error) {
-		v, err := readUDFTree(r, start, end, latest, l, d, false)
+		v, err := readUDFTree(tree, start, end, latest, l, d, false)
 		if err == nil || u(l, 268) != 2 || string(l[451:474]) != "*UDF Metadata Partition" || l[504]&1 == 0 {
 			return v, err
 		}
 		// Discard the entire failed tree before trying an intact mirror.
 		recovered = true
-		mirror, x := readUDFTree(r, start, end, latest, l, d, true)
+		mirror, x := readUDFTree(tree, start, end, latest, l, d, true)
 		if x != nil {
 			return nil, fmt.Errorf("UDF 元数据：%w，镜像副本：%w", err, x)
 		}
