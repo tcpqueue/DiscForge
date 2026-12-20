@@ -321,27 +321,35 @@ func rrInfo(r io.ReaderAt, tail []byte, depth int, budget *int, modified *time.T
 	}
 	return a
 }
-func OpenISO(r io.ReaderAt, start int) (*Volume, error) { return openISO(r, start, nil) }
+func OpenISO(r io.ReaderAt, start int) (*Volume, error) { return OpenISOAt(r, start, 1<<31-1) }
+
+// OpenISOAt bounds descriptor and directory reads to the selected track's
+// upper limit. Multi-session files may still refer to earlier extents.
+func OpenISOAt(r io.ReaderAt, start, end int) (*Volume, error) { return openISO(r, start, end, nil) }
 
 // OpenRockRidge reads primary directory records first, falling back to
 // Joliet when the primary tree has no alternate Rock Ridge names.
 func OpenRockRidge(r io.ReaderAt, start int) (*Volume, error) {
+	return OpenRockRidgeAt(r, start, 1<<31-1)
+}
+func OpenRockRidgeAt(r io.ReaderAt, start, end int) (*Volume, error) {
 	found := false
-	v, e := openISO(r, start, &found)
+	v, e := openISO(r, start, end, &found)
 	if e == nil && found {
 		return v, nil
 	}
-	return OpenISO(r, start)
+	return OpenISOAt(r, start, end)
 }
-func openISO(r io.ReaderAt, start int, rr *bool) (v *Volume, err error) {
+func openISO(r io.ReaderAt, start, end int, rr *bool) (v *Volume, err error) {
 	defer classifyParse(&err)
 	defer caught(&err)
+	need(start >= 0 && end > 0 && end <= 1<<31-1 && start <= end-17, "ISO 会话记录范围异常")
 	v = New("ISO", "")
 	v.R = r
 	v.Start = start
 	var desc []byte
 	j := false
-	for i := 16; i < 80; i++ {
+	for i := 16; i < 80 && start+i < end; i++ {
 		b := read(r, start+i, B)
 		if string(b[1:6]) != "CD001" || b[0] == 255 {
 			break
@@ -365,7 +373,7 @@ func openISO(r io.ReaderAt, start int, rr *bool) (v *Volume, err error) {
 	if v.End <= start {
 		v.End += start
 	}
-	need(v.End >= start+17 && int64(v.End) < 1<<31, "ISO 卷长度异常")
+	need(v.End >= start+17 && v.End <= end, "ISO 卷长度异常")
 	seen := map[int]bool{}
 	budget := 128 << 20
 	var walk func(*Node, int, int, int)

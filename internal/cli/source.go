@@ -39,11 +39,7 @@ func preferRockRidge(v *disc.Volume, r io.ReaderAt, end int) (*disc.Volume, erro
 	if v.Format != "ISO" || v.Mixed || v.Partial {
 		return v, nil
 	}
-	q, e := disc.OpenRockRidge(r, v.Start)
-	if e == nil && q.End > end {
-		return nil, fmt.Errorf("%w：ISO 卷描述符声明的长度超出记录范围", disc.ErrCorruptMetadata)
-	}
-	return q, e
+	return disc.OpenRockRidgeAt(r, v.Start, end)
 }
 
 func openSource(ctx context.Context, p string, rr, raw bool, progress disc.Progress) (*source, error) {

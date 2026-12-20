@@ -36,7 +36,13 @@ func (r *imageSource) check() error {
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(st, r.info) || st.Size() != r.info.Size() || !st.ModTime().Equal(r.info.ModTime()) {
+	// A renamed file remains readable through its old handle. Check the
+	// selected path as well so the UI cannot silently save a stale view.
+	path, e := os.Stat(r.Name())
+	if e != nil {
+		return fmt.Errorf("无法复查原镜像路径：%w", e)
+	}
+	if !os.SameFile(st, r.info) || !os.SameFile(st, path) || path.Size() != r.info.Size() || !path.ModTime().Equal(r.info.ModTime()) || st.Size() != r.info.Size() || !st.ModTime().Equal(r.info.ModTime()) {
 		return fmt.Errorf("原镜像发生变化，请重新打开")
 	}
 	return nil
@@ -72,6 +78,9 @@ func loadImageContext(ctx context.Context, p string) (q *disc.Volume, f *imageSo
 	st, e := file.Stat()
 	if e == nil && (!st.Mode().IsRegular() || !os.SameFile(st, info)) {
 		e = fmt.Errorf("镜像文件已变化")
+	}
+	if e == nil && (st.Size() == 0 || st.Size()%disc.B != 0 || st.Size()/disc.B >= 1<<31) {
+		e = fmt.Errorf("镜像不是受支持的完整 2048 字节扇区文件")
 	}
 	if e == nil {
 		f = &imageSource{file, st}

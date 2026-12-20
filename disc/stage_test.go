@@ -193,6 +193,10 @@ func assertActiveSession(t *testing.T, raw []byte, starts []int, kind, kept, his
 	if e != nil || latest.HistoryTrack() != 3 || latest.Format != kind || latest.Root.Find(kept) == nil || latest.Root.Find(history) != nil || latest.Root.Find("本次追加") == nil {
 		t.Fatal("failed to reopen", latest, e)
 	}
+	view, x := OpenHistory(bytes.NewReader(combined), append(starts, next), len(combined)/B)
+	if x != nil || view.Format != kind || view.Root.Find("本次追加") == nil || view.Root.Find(history) != nil {
+		t.Fatal("selected mixed history track reopened wrong directory", kind, x)
+	}
 	if kind == "UDF" {
 		var buf bytes.Buffer
 		if e = latest.Root.Find(kept).Stream(latest.R, &buf); e != nil || buf.String() != "latest" {

@@ -14,6 +14,7 @@ import (
 // and reopen paths. No native device enumeration or handles are used.
 type testMedium struct {
 	rate                                        int
+	selectedMode                                byte
 	profile                                     byte
 	disk                                        []byte
 	starts, ends                                []int
@@ -96,10 +97,12 @@ func (m *testMedium) command(c, b []byte, out bool) error {
 	case 0x5a:
 		b[8] = 5
 		b[9] = 50
+		b[11] = m.selectedMode
 	case 0x55:
 		if !out || b[8] != 5 {
 			return fmt.Errorf("incorrect mode")
 		}
+		m.selectedMode = b[11]
 		m.closed = b[11]&0xc0 == 0
 	case 0xb6:
 		m.rate = int(be.Uint32(b[20:]))

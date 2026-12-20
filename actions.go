@@ -185,24 +185,32 @@ func history() {
 		if err := ensureSource(); err != nil {
 			return err
 		}
+		end := medium.End
+		if i+1 < len(medium.Starts) {
+			d, ok := vol.R.(*mmc.Drive)
+			if !ok {
+				return fmt.Errorf("需要光驱")
+			}
+			next := medium.Starts[i+1]
+			recorded, err := d.RecordedEnd(i+1, x)
+			if err != nil {
+				// An ISO descriptor gives its own endpoint. Do not guess a VAT endpoint.
+				var isoErr error
+				q, isoErr = disc.OpenISOAt(vol.R, x, next)
+				if isoErr != nil {
+					return err
+				}
+				return ensureSource()
+			}
+			if recorded > next {
+				return fmt.Errorf("所选轨道跨越下一条轨道")
+			}
+			end = recorded
+		}
 		var e error
-		q, e = disc.OpenISO(vol.R, x)
-		if e != nil {
-			end := medium.End
-			if i+1 < len(medium.Starts) {
-				d, ok := vol.R.(*mmc.Drive)
-				if !ok {
-					return fmt.Errorf("需要光驱")
-				}
-				end, e = d.RecordedEnd(i+1, x)
-				if e != nil {
-					return e
-				}
-			}
-			q, e = disc.OpenUDFAt(vol.R, x, end)
-			if e != nil {
-				q, e = disc.OpenUDF(vol.R, end)
-			}
+		q, e = disc.OpenHistory(vol.R, medium.Starts[:i+1], end)
+		if e == nil {
+			e = ensureSource()
 		}
 		return e
 	}, func() {

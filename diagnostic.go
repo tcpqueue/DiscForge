@@ -37,7 +37,7 @@ func diagnosis(d *mmc.Drive) string {
 		name := ""
 		if iso {
 			kind = "ISO9660"
-			if q, e := disc.OpenISO(d, x); e == nil {
+			if q, e := disc.OpenISOAt(d, x, end); e == nil {
 				name = q.Label
 			}
 		}

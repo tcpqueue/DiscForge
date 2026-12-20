@@ -33,6 +33,7 @@ func TestProfiles(t *testing.T) {
 							case 0x5a:
 								b[8] = 5
 								b[9] = 50
+								b[11] = mode
 							case 0x55:
 								if b[8] != 5 || b[12] != 8 || !out {
 									t.Fatal("wrong mode")

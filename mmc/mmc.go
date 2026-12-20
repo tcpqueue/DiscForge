@@ -555,6 +555,8 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 		if len(q) < 5 || q[2]&16 == 0 {
 			return fmt.Errorf("光驱未确认 Test Write 模式，已拒绝传送数据")
 		}
+	} else if e = d.confirmWriteMode(s, final); e != nil {
+		return fmt.Errorf("未传送数据：%w", e)
 	}
 	d.transfer(stage, 0, count, &last, progress)
 	for n := 0; n < count; n += blocks {
@@ -592,6 +594,9 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 	}
 	if !s.Random() {
 		progress("正在关闭会话，请勿断电")
+		if e = d.confirmWriteMode(s, final); e != nil {
+			return fmt.Errorf("数据已写入，未请求关闭会话，请检查盘片：%w", e)
+		}
 	}
 	if e = d.finish(s, final); e != nil {
 		return e

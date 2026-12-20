@@ -43,7 +43,7 @@ func (cache signatureCache) readProject(r io.ReaderAt, starts []int, end int, re
 		if lastISO != last {
 			return combined, nil
 		}
-		current, err = OpenISO(r, starts[last])
+		current, err = OpenISOAt(r, starts[last], end)
 		if err != nil || current.End <= starts[last] || current.End > end {
 			return combined, nil
 		}

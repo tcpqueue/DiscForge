@@ -108,6 +108,27 @@ func (d *Drive) setupMode(s Status, final bool, speed int, trial *trialMode) err
 	}
 	return d.setSpeed(s, speed)
 }
+
+// A drive can acknowledge MODE SELECT without applying the requested
+// bits. Verify actual mode before sending data and again before closing.
+func (d *Drive) confirmWriteMode(s Status, final bool) error {
+	if !s.CD() && !s.minus() {
+		return nil
+	}
+	page, err := d.page(5)
+	if err != nil {
+		return err
+	}
+	want := byte(0xc0)
+	if final {
+		want = 0
+	}
+	if len(page) < 16 || page[2]&0x10 != 0 || page[3]&0xc0 != want {
+		return fmt.Errorf("光驱未确认正式写入和封盘设置")
+	}
+	return nil
+}
+
 func (d *Drive) finish(s Status, final bool) error {
 	if s.Random() {
 		return nil

@@ -665,14 +665,14 @@ func recoverNames() {
 		}
 		var old []*disc.Volume
 		if rr {
-			q, e := disc.OpenRockRidge(vol.R, vol.Start)
+			q, e := disc.OpenRockRidgeAt(vol.R, vol.Start, vol.End)
 			if e != nil {
 				return e
 			}
 			old = append(old, q)
 		} else {
-			for _, l := range medium.Starts[:len(medium.Starts)-1] {
-				if q, e := disc.OpenISO(vol.R, l); e == nil {
+			for i, l := range medium.Starts[:len(medium.Starts)-1] {
+				if q, e := disc.OpenISOAt(vol.R, l, medium.Starts[i+1]); e == nil {
 					old = append(old, q)
 				}
 			}

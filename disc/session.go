@@ -33,11 +33,8 @@ func (cache signatureCache) open(r io.ReaderAt, start, end int) (*Volume, error)
 			}
 		}
 	}
-	q, x := OpenISO(r, start)
+	q, x := OpenISOAt(r, start, end)
 	if x == nil {
-		if q.End > end {
-			return nil, fmt.Errorf("%w：ISO 镜像短于卷描述符声明的长度", ErrCorruptMetadata)
-		}
 		return q, nil
 	}
 	return nil, fmt.Errorf("UDF：%w；ISO：%w", e, x)
@@ -129,7 +126,7 @@ func (v *Volume) writeTrack(f *os.File, start, capacity, block int, offset, size
 	}
 	var q *Volume
 	if v.Format == "ISO" {
-		q, e = OpenISO(r, start)
+		q, e = OpenISOAt(r, start, end)
 	} else if v.MasteredSession() || v.v == nil && v.UDFRevision() < 0x200 {
 		q, e = OpenUDFAt(r, start, end)
 		if e == nil {
