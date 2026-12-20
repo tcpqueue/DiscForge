@@ -32,3 +32,23 @@ func TestWindowsVolumeKey(t *testing.T) {
 	}
 	t.Log("GUID lookup", strings.HasPrefix(a, "guid:"))
 }
+
+func TestWindowsFallbackVolumeCase(t *testing.T) {
+	a, err := fallbackVolumeID(`C:\Data\Stage`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := fallbackVolumeID(`c:\DATA\stage`)
+	if err != nil || a != b {
+		t.Fatal(a, b, err)
+	}
+	other, err := fallbackVolumeID(`C:\Data\Backup`)
+	if err != nil || a == other {
+		t.Fatal("different directories merged", a, other, err)
+	}
+	var sizes []int64
+	err = checkPair("first", 2, "second", 3, a, b, func(_ string, n int64) error { sizes = append(sizes, n); return nil })
+	if err != nil || len(sizes) != 2 || sizes[0] != 5 || sizes[1] != 3 {
+		t.Fatal(sizes, err)
+	}
+}

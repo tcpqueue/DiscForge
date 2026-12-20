@@ -63,12 +63,16 @@ func volumeID(dir string) (string, error) {
 		}
 	}
 	// Some network redirectors and virtual filesystems cannot report
-	// either name. Only coalesce identical absolute directory paths.
+	// either name. Compare absolute directory paths case-insensitively.
+	return fallbackVolumeID(dir)
+}
+
+func fallbackVolumeID(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
 	}
-	return "path:" + abs, nil
+	return "path:" + strings.ToLower(abs), nil
 }
 
 func volumeKey(path string) string {

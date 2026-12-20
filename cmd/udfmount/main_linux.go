@@ -8,8 +8,10 @@ import (
 	"discforge/disc"
 	"discforge/mmc"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
+	"io"
 	"os"
 	"os/signal"
 	"os/user"
@@ -62,8 +64,73 @@ func allowCaller(path string, uid uint32) error {
 	return nil
 }
 
+// Check both before opening the drive and just before mounting. The
+// desktop may have closed the pipe before the reader goroutine ran.
+func controllerAlive(ctx context.Context, fd int32, poll func([]unix.PollFd, int) (int, error)) error {
+	fds := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := poll(fds, 0)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if fds[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
+			return context.Canceled
+		}
+		return ctx.Err()
+	}
+}
+
+// The desktop may lack permission to signal the privileged helper. EOF
+// must cancel the same context used by the drive, even during spin-up.
+func watchController(ctx context.Context, cancel context.CancelFunc, in io.Reader, mounted <-chan struct{}) <-chan struct{} {
+	requests := make(chan struct{})
+	go func() {
+		defer cancel()
+		s := bufio.NewScanner(in)
+		for s.Scan() {
+			if s.Text() != "unmount" {
+				return
+			}
+			select {
+			case <-mounted:
+			default:
+				// Before a mount exists, unmount means cancel startup.
+				return
+			}
+			select {
+			case requests <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return requests
+}
+
+func firstUDF(ctx context.Context, r io.ReaderAt, starts []int) (int, error) {
+	for _, start := range starts {
+		if e := ctx.Err(); e != nil {
+			return 0, e
+		}
+		_, udf, e := disc.ScanSessions(r, []int{start})
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if e == nil && udf {
+			return start, nil
+		}
+	}
+	return 0, fmt.Errorf("未找到 UDF 卷识别序列")
+}
+
 func run() (err error) {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGPIPE)
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGPIPE)
 	defer stop()
 	if os.Geteuid() != 0 || len(os.Args) != 2 {
 		return fmt.Errorf("需要系统授权与一个光驱编号")
@@ -77,15 +144,14 @@ func run() (err error) {
 		return fmt.Errorf("无效设备编号")
 	}
 	dev := fmt.Sprintf("/dev/sr%d", n)
-	// Authorization may have completed after the desktop cancelled.
-	// Do not start an optical probe if the controller is already gone.
-	poll := []unix.PollFd{{Fd: int32(os.Stdin.Fd()), Events: unix.POLLIN}}
-	if _, e = unix.Poll(poll, 0); e != nil {
+	ctx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
+	fd := int32(os.Stdin.Fd())
+	if e = controllerAlive(ctx, fd, unix.Poll); e != nil {
 		return e
 	}
-	if poll[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
-		return context.Canceled
-	}
+	ready := make(chan struct{})
+	requests := watchController(ctx, cancel, os.Stdin, ready)
 	d, e := mmc.OpenQuiet(dev)
 	if e != nil {
 		return e
@@ -103,19 +169,15 @@ func run() (err error) {
 		return e
 	}
 	s, e := d.Probe()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if e != nil {
 		return e
 	}
-	lba := -1
-	for _, x := range s.Starts {
-		_, u, e := disc.ScanSessions(d, []int{x})
-		if e == nil && u {
-			lba = x
-			break
-		}
-	}
-	if lba < 0 {
-		return fmt.Errorf("未找到 UDF 卷识别序列")
+	lba, e := firstUDF(ctx, d, s.Starts)
+	if e != nil {
+		return e
 	}
 	// Never accept a caller-supplied mount path, options, or session LBA.
 	if e = d.Close(); e != nil {
@@ -135,7 +197,7 @@ func run() (err error) {
 	}
 	defer os.Remove(dir)
 	flags := uintptr(syscall.MS_RDONLY | syscall.MS_NODEV | syscall.MS_NOSUID | syscall.MS_NOEXEC)
-	if e = ctx.Err(); e != nil {
+	if e = controllerAlive(ctx, fd, unix.Poll); e != nil {
 		return e
 	}
 	if e = syscall.Mount(dev, dir, "udf", flags, fmt.Sprintf("bs=2048,session=%d,iocharset=utf8,uid=%d,gid=%d", lba, uid, gid)); e != nil {
@@ -156,32 +218,18 @@ func run() (err error) {
 			err = x
 		}
 	}()
+	if ctx.Err() != nil {
+		return nil
+	}
+	close(ready)
 	if _, e = fmt.Println(dir); e != nil {
 		return e
 	}
-	requests := make(chan struct{})
-	go func() {
-		defer close(requests)
-		s := bufio.NewScanner(os.Stdin)
-		for s.Scan() {
-			if s.Text() != "unmount" {
-				return
-			}
-			select {
-			case requests <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case _, ok := <-requests:
-			if !ok {
-				return nil
-			}
+		case <-requests:
 			x := syscall.Unmount(dir, 0)
 			switch x {
 			case nil, syscall.EINVAL, syscall.ENOENT:
