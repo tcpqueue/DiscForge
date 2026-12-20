@@ -9,6 +9,21 @@ import (
 	"testing"
 )
 
+func TestRockRidgePreservesMixedTree(t *testing.T) {
+	v := disc.New("ISO", "current")
+	old := disc.New("UDF", "old")
+	if e := old.Root.Folder("history"); e != nil {
+		t.Fatal(e)
+	}
+	if e := v.MergeOther(old); e != nil {
+		t.Fatal(e)
+	}
+	got, e := preferRockRidge(v, bytes.NewReader(nil), 0)
+	if e != nil || got != v || got.Root.Find("history") == nil {
+		t.Fatal("lost historical UDF view", e)
+	}
+}
+
 func TestOfflineCommands(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "a b.txt")
@@ -32,7 +47,19 @@ func TestOfflineCommands(t *testing.T) {
 		run(true, "verify", path)
 		run(true, "verify", "--against", path, path)
 		dst := path + ".files"
-		run(true, "extract", path, dst)
+		run(true, "ls", "--rock-ridge", path)
+		run(true, "extract", path, dst+string(filepath.Separator))
+		if format == "iso" {
+			truncated := filepath.Join(dir, "short.iso")
+			raw, e := os.ReadFile(path)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if e = os.WriteFile(truncated, raw[:len(raw)-disc.B], 0600); e != nil {
+				t.Fatal(e)
+			}
+			run(false, "ls", "--rock-ridge", truncated)
+		}
 		b, e := os.ReadFile(filepath.Join(dst, "a b.txt"))
 		if e != nil || string(b) != "abc" {
 			t.Fatal(e)

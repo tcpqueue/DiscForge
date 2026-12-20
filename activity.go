@@ -85,6 +85,13 @@ func requestStop(closeAfter bool) {
 		return
 	}
 	phase := running.Phase()
+	if dragging {
+		if running.Cancel(phase) {
+			stopRequested = time.Now()
+		}
+		closing = closing || closeAfter
+		return
+	}
 	if phase == transfer.Finalizing {
 		if closeAfter && confirm("光驱正在收尾，不能中断。完成后关闭窗口吗？") {
 			closing = true

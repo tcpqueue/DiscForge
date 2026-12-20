@@ -62,8 +62,11 @@ func TestReviewTree(t *testing.T) {
 		}
 		b.Root.Kids = []*Node{{Name: "CON"}}
 		before := len(a.Root.Kids)
-		if a.MergeOther(b) == nil || a.Mixed || len(a.Root.Kids) != before || b.Root.Kids[0].Other {
-			t.Fatal("invalid merge mutated a directory")
+		if a.MergeOther(b) != nil || !a.Mixed || len(a.Root.Kids) != before+1 || b.Root.Kids[0].Other || a.Writable() {
+			t.Fatal("历史目录无法只读合并")
+		}
+		if !same && a.Root.Kids[0].Export(nil, t.TempDir()) == nil {
+			t.Fatal("invalid name exported")
 		}
 	}
 	v := New("UDF", strings.Repeat("光", 15))

@@ -95,6 +95,8 @@ type Node struct {
 	sourceInfo   os.FileInfo
 }
 type Volume struct {
+	checkSource              func() error
+	bridge                   bool
 	detached                 bool            // private repack plan, all visible files get new extents
 	Context                  context.Context // nil when the caller has no cancellation scope
 	trackBlock               int             // set only on a private recording clone

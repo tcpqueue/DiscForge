@@ -28,7 +28,7 @@ func saveProject() {
 		if e := ensureSource(); e != nil {
 			return e
 		}
-		return vol.SaveProject(p)
+		return vol.WithSourceCheck(ensureSource).SaveProject(p)
 	}, func() {
 		if vol.End == 0 && dev == "" {
 			changed = false

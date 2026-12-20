@@ -8,6 +8,7 @@ import (
 )
 
 type vat struct {
+	tree                          *udfTreeReader
 	packet                        int
 	spares                        map[int]int
 	revision                      int
@@ -284,12 +285,29 @@ func (v *vat) payload(r io.ReaderAt, b []byte, n *Node, owner int) []byte {
 		for length > 0 {
 			cnt := length
 			addr := v.loc(lba, part)
-			if (part == 1 || v.packet > 0) && cnt > B {
-				// Collapse physically consecutive blocks without assuming all
-				// virtual extents are contiguous or crossing a sparse mapping.
-				cnt = B
-				for cnt < length && v.loc(lba+cnt/B, part) == addr+cnt/B {
-					cnt += minsize(B, length-cnt)
+			if part == 0 {
+				need(blocks(length) <= v.limit-lba, "文件超出分区")
+			}
+			if part == 1 || len(v.spares) > 0 {
+				// A direct allocation only needs an endpoint check. Within a
+				// sparable packet every block has the same displacement.
+				step := 1
+				if part == 0 {
+					step = v.packet
+				}
+				cnt = minsize(length, (step-lba%step)*B)
+				for cnt < length {
+					if v.tree != nil {
+						if v.tree.mapChecks%4096 == 0 {
+							check(scanErr(v.tree.ReaderAt))
+						}
+						v.tree.mapChecks++
+						need(v.tree.mapChecks <= 16<<20, "UDF 映射检查量过大")
+					}
+					if v.loc(lba+cnt/B, part) != addr+cnt/B {
+						break
+					}
+					cnt += minsize(step*B, length-cnt)
 				}
 			}
 			need((v.packet > 0 || addr+blocks(cnt) <= v.base+v.limit) && addr+blocks(cnt) <= v.recordedEnd, "文件区域越界")
@@ -319,7 +337,7 @@ func OpenUDFAt(r io.ReaderAt, start, end int) (vol *Volume, err error) {
 func readUDFTree(r *udfTreeReader, start, end int, latest bool, l, d []byte, mirror bool) (vol *Volume, err error) {
 	defer classifyParse(&err)
 	defer caught(&err)
-	v := &vat{recordedEnd: end, extentBudget: 1 << 20, base: u(d, 188), limit: u(d, 192), identity: map[*Node]int{}, plain: u(l, 268) == 1}
+	v := &vat{tree: r, recordedEnd: end, extentBudget: 1 << 20, base: u(d, 188), limit: u(d, 192), identity: map[*Node]int{}, plain: u(l, 268) == 1}
 	vol = New("UDF", decode(l[84:84+int(l[211])]))
 	vol.R = r.ReaderAt
 	vol.Start = start
@@ -345,16 +363,17 @@ func readUDFTree(r *udfTreeReader, start, end int, latest bool, l, d []byte, mir
 		need(v.base >= start+257 && v.prev >= 1 && v.prev < v.limit, "VAT 超出原分区范围")
 		b := v.entry(r, v.prev, 0)
 		need(v.revision == 0x150 && b[27] == 0 && h(b, 0) == 261 && h(b, 2) == 2 || v.revision >= 0x200 && b[27] == 248, "最后一扇区不是 VAT，拒绝回退旧目录")
-		v.next = u(b, 160)
+		uid := 160
 		if h(b, 0) == 266 {
-			v.next = u(b, 200)
+			uid = 200
+		}
+		v.next = u(b, uid)
+		if u(b, uid+4) != 0 || h(b, 20) != 4 || uid == 160 && u(b, 112) != 0 || uid == 200 && (u(b, 136) != 0 || u(b, 152) != 0) || v.revision >= 0x200 && u(b, uid+8) != 0 {
+			v.protected = true
 		}
 		data := v.payload(r, b, nil, 0)
 		sz := 0
 		if v.revision == 0x150 {
-			if u(b, 164) != 0 {
-				v.protected = true
-			}
 			data = vol.readVAT150(b, data)
 		} else {
 			need(len(data) >= 152, "VAT 头部不完整")
@@ -379,6 +398,7 @@ func readUDFTree(r *udfTreeReader, start, end int, latest bool, l, d []byte, mir
 	}
 	v.root = u(f, 404)
 	seen := map[int]bool{}
+	unique := map[int]bool{}
 	var walk func(*Node, int, int, int)
 	walk = func(n *Node, id, part, depth int) {
 		need(depth < 100, "UDF 目录过深")
@@ -392,8 +412,18 @@ func readUDFTree(r *udfTreeReader, start, end int, latest bool, l, d []byte, mir
 		if h(q, 0) != 261 || u(q, off+4) != 0 || u(q, 168) != 0 || u(q, 112) != 0 || q[27] == 5 && h(q, 48) != 1 || h(q, 20) != 4 || part != 0 {
 			v.unsupported = true
 		}
-		if !v.plain && (u(q, off+4) != 0 || q[27] == 5 && h(q, 48) > 1 || off == 200 && u(q, 152) != 0) {
-			v.protected = true
+		if !v.plain {
+			uid := v.identity[n]
+			ea := 112
+			if off == 200 {
+				ea = 136
+			}
+			if u(q, off+4) != 0 || u(q, off+8) != 0 || u(q, ea) != 0 || h(q, 20) != 4 ||
+				q[27] == 5 && h(q, 48) != 1 || off == 200 && u(q, 152) != 0 ||
+				unique[uid] || uid >= v.next || uid < 16 && (n != vol.Root || uid != 0) {
+				v.protected = true
+			}
+			unique[uid] = true
 		}
 		need(q[27] == 4 || q[27] == 5, "不支持特殊文件")
 		n.Dir = q[27] == 4
@@ -423,6 +453,7 @@ func readUDFTree(r *udfTreeReader, start, end int, latest bool, l, d []byte, mir
 		}
 	}
 	walk(vol.Root, v.root, h(f, 408), 0)
+	v.tree = nil // release the scan cache and cancellation context
 	need(vol.Root.Dir, "无根目录")
 	if !v.plain {
 		need(h(f, 408) == 1, "非虚拟根目录")

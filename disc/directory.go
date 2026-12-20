@@ -41,6 +41,17 @@ func (r *directoryReader) sector(lba int, insert bool) *cachedSector {
 	old.used = r.clock
 	return old
 }
+
+// CPU-only mapping walks must observe the same cancellation as physical reads.
+func scanErr(r io.ReaderAt) error {
+	if s, ok := r.(interface{ ScanErr() error }); ok {
+		return s.ScanErr()
+	}
+	return nil
+}
+
+func (r *directoryReader) ScanErr() error { return scanErr(r.source) }
+
 func (r *directoryReader) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 || off%B != 0 || len(p) == 0 || len(p) > 16*B || off >= int64(r.end)*B {
 		return r.source.ReadAt(p, off)

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -30,6 +31,20 @@ func winPath(path string, dir bool) (*uint16, error) {
 	}
 	return syscall.UTF16PtrFromString(abs)
 }
+func checkPublish(dir string) error { return nil }
+func volumeID(dir string) (uint64, error) {
+	f, e := os.Open(dir)
+	if e != nil {
+		return 0, e
+	}
+	defer f.Close()
+	var info syscall.ByHandleFileInformation
+	if e = syscall.GetFileInformationByHandle(syscall.Handle(f.Fd()), &info); e != nil {
+		return 0, e
+	}
+	return uint64(info.VolumeSerialNumber), nil
+}
+
 func available(dir string) (uint64, error) {
 	p, e := winPath(dir, true)
 	if e != nil {

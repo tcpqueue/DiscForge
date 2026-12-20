@@ -19,7 +19,7 @@ func (Native) Quiet(p string) (*mmc.Drive, error)        { return mmc.OpenQuiet(
 type Mounts interface {
 	Mount(string, bool) (string, error)
 	Release(string) error
-	Session(string) (string, error)
+	Session(context.Context, string) (string, error)
 }
 type Controller struct {
 	Devices
@@ -56,8 +56,10 @@ func (c Controller) Exclusive(ctx context.Context, p string) (*mmc.Drive, error)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if e := c.Release(p); e != nil {
-		return nil, e
+	if c.Mounts != nil {
+		if e := c.Release(p); e != nil {
+			return nil, e
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

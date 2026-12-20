@@ -72,9 +72,12 @@ func (n *Node) copyPart(ctx context.Context, r io.ReaderAt, out io.Writer) error
 	}
 	return nil
 }
+func draftName(a string) bool {
+	return len(a) <= 255 && valid(a) && len(wide(a)) <= 206 && len(cs(a)) <= 255
+}
 func (v *Volume) SaveProject(path string) (err error) {
 	defer caught(&err)
-	check(storage.NewPath(path))
+	check(storage.NewOutput(path))
 	check(v.ValidateLabel())
 	need(v.Format == "ISO" || v.Format == "UDF" && knownRevision(v.UDFRevision()), "不支持的项目格式")
 	idx := draftIndex{Format: v.Format, Label: v.Label, Revision: v.UDFRevision()}
@@ -82,11 +85,11 @@ func (v *Volume) SaveProject(path string) (err error) {
 	var total int64
 	var walk func(*Node, int, int)
 	walk = func(n *Node, parent, depth int) {
-		need(depth <= 100 && len(nodes) < maxDraftEntries, "草稿层级或项目数过多")
+		need(depth < 100 && len(nodes) < maxDraftEntries, "草稿层级或项目数过多")
 		check(transfer.Err(v.Context))
 		need(n.Size >= 0 && int64(n.Size) <= 1<<43, "草稿文件过大")
 		if n != v.Root {
-			need(valid(n.Name) && len(n.Name) <= 255, "草稿名称无效："+n.Name)
+			need(draftName(n.Name), "草稿名称无效："+n.Name)
 		}
 		size := n.Size
 		if n.Dir {
@@ -139,7 +142,7 @@ func (v *Volume) SaveProject(path string) (err error) {
 	check(f.Close())
 	_, e = LoadProject(v.Context, f.Name(), v.Progress)
 	check(e)
-	check(transfer.Err(v.Context))
+	check(v.beforePublish())
 	return storage.Publish(f.Name(), path)
 }
 
@@ -204,16 +207,16 @@ func LoadProject(ctx context.Context, path string, p Progress) (v *Volume, err e
 	defer f.Close()
 	info, e := f.Stat()
 	check(e)
-	need(os.SameFile(st, info), "草稿已被替换")
+	need(os.SameFile(st, info) && info.Size() == st.Size() && info.ModTime().Equal(st.ModTime()), "草稿已被替换")
 	var header [8]byte
 	_, e = f.ReadAt(header[:], 0)
 	check(e)
 	need(string(header[:]) == projectMagic, "草稿版本不支持")
 	var tail [36]byte
-	_, e = f.ReadAt(tail[:], st.Size()-36)
+	_, e = f.ReadAt(tail[:], info.Size()-36)
 	check(e)
 	size := int64(le.Uint32(tail[:4]))
-	end := st.Size() - 36 - size
+	end := info.Size() - 36 - size
 	need(size > 0 && size <= maxIndex && end >= 8, "无效草稿目录长度")
 	b := make([]byte, size)
 	_, e = f.ReadAt(b, end)
@@ -242,7 +245,7 @@ func LoadProject(ctx context.Context, path string, p Progress) (v *Volume, err e
 			n = v.Root
 			n.Time = k.Time
 		} else {
-			need(k.Parent >= 0 && k.Parent < i && nodes[k.Parent].Dir && valid(k.Name) && len(k.Name) <= 255, "草稿目录结构或名称无效")
+			need(k.Parent >= 0 && k.Parent < i && nodes[k.Parent].Dir && draftName(k.Name), "草稿目录结构或名称无效")
 			key := struct {
 				parent int
 				name   string
@@ -250,7 +253,7 @@ func LoadProject(ctx context.Context, path string, p Progress) (v *Volume, err e
 			need(!seen[key], "草稿名称重复")
 			seen[key] = true
 			depth = depths[k.Parent] + 1
-			need(depth <= 100, "草稿目录过深")
+			need(depth < 100, "草稿目录过深")
 			n = &Node{Dir: k.Dir, Name: k.Name, Size: k.Size, Time: k.Time, NewDir: k.Dir}
 			parent := nodes[k.Parent]
 			parent.Kids = append(parent.Kids, n)

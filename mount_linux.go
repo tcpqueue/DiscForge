@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"github.com/godbus/dbus/v5"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 var mountMu sync.Mutex
@@ -40,8 +42,12 @@ func currentMount(dev string, udfOnly bool) mountRef {
 func releaseMounted() {
 	mountMu.Lock()
 	defer mountMu.Unlock()
-	for p := range sessions {
-		closeSession(p)
+	for _, cancel := range pendingMounts {
+		cancel()
+	}
+	for p, m := range sessions {
+		delete(sessions, p)
+		m.in.Close()
 	}
 	for p := range owned {
 		releaseLocked(p)
@@ -55,6 +61,9 @@ func releaseForDevice(p string) error {
 
 // Only an explicit unmount action may operate on another program's mount.
 func releaseLocked(p string) error {
+	if pendingMounts[p] != nil {
+		return fmt.Errorf("光驱正在等待挂载授权，请先取消挂载")
+	}
 	if err := closeSession(p); err != nil {
 		return err
 	}
@@ -77,6 +86,9 @@ func mount(p string, unmount bool) (string, error) {
 	return mountLocked(p, unmount)
 }
 func mountLocked(p string, unmount bool) (string, error) {
+	if pendingMounts[p] != nil {
+		return "", fmt.Errorf("光驱正在等待挂载授权")
+	}
 	if unmount && sessions[p] != nil {
 		return "已卸载", closeSession(p)
 	}
@@ -114,71 +126,150 @@ func mountLocked(p string, unmount bool) (string, error) {
 }
 
 type sessionMount struct {
-	in   io.WriteCloser
-	ref  mountRef
-	done chan struct{}
-	err  error
+	in    io.WriteCloser
+	ref   mountRef
+	reply chan string
+	done  chan struct{}
+	err   error
 }
 
 var sessions = map[string]*sessionMount{}
+var pendingMounts = map[string]context.CancelFunc{}
 
-func sessionUDF(p string) (string, error) {
-	mountMu.Lock()
-	defer mountMu.Unlock()
-	if m := sessions[p]; m != nil {
-		select {
-		case <-m.done:
-		default:
-			if currentMount(p, true) == m.ref {
-				return m.ref.path, nil
-			}
-		}
-		if e := closeSession(p); e != nil {
-			return "", e
-		}
-	}
+// Do not hold mountMu across the desktop authorization prompt. Only the
+// startup phase is scoped to the task, a successful session outlives it.
+func sessionUDF(ctx context.Context, p string) (string, error) {
 	if !strings.HasPrefix(p, "/dev/sr") {
 		return "", fmt.Errorf("无效光驱")
 	}
-	if q := currentMount(p, true); q.path != "" {
+	mountMu.Lock()
+	if pendingMounts[p] != nil {
+		mountMu.Unlock()
+		return "", fmt.Errorf("正在等待该光驱的授权")
+	}
+	if m := sessions[p]; m != nil {
+		select {
+		case <-m.done:
+			delete(sessions, p)
+			m.in.Close()
+		default:
+			if currentMount(p, true) == m.ref {
+				mountMu.Unlock()
+				return m.ref.path, nil
+			}
+			if e := closeSession(p); e != nil {
+				mountMu.Unlock()
+				return "", e
+			}
+		}
+	}
+	if currentMount(p, true).path != "" {
+		mountMu.Unlock()
 		return "", fmt.Errorf("该光驱已挂载 UDF，请先卸载再指定会话")
 	}
+	startup, cancel := context.WithCancel(ctx)
+	pendingMounts[p] = cancel
+	mountMu.Unlock()
+	defer func() { mountMu.Lock(); delete(pendingMounts, p); mountMu.Unlock(); cancel() }()
+	if e := startup.Err(); e != nil {
+		return "", e
+	}
 	cmd := exec.Command("/usr/bin/pkexec", "--disable-internal-agent", "/usr/lib/discforge/udfmount", strings.TrimPrefix(p, "/dev/sr"))
-	in, e := cmd.StdinPipe()
+	m, e := startSession(startup, cmd)
 	if e != nil {
 		return "", e
+	}
+	mountMu.Lock()
+	defer mountMu.Unlock()
+	if e = startup.Err(); e != nil {
+		m.in.Close()
+		return "", e
+	}
+	ref := currentMount(p, true)
+	if ref.path != m.ref.path || !strings.HasPrefix(ref.path, "/run/discforge-udf-") || filepath.Base(ref.path) != "disc" || filepath.Dir(filepath.Dir(ref.path)) != "/run" {
+		m.in.Close()
+		return "", fmt.Errorf("未确认私有挂载路径，请检查挂载助手版本")
+	}
+	m.ref = ref
+	sessions[p] = m
+	return ref.path, nil
+}
+
+func startSession(ctx context.Context, cmd *exec.Cmd) (*sessionMount, error) {
+	in, e := cmd.StdinPipe()
+	if e != nil {
+		return nil, e
 	}
 	out, e := cmd.StdoutPipe()
 	if e != nil {
 		in.Close()
-		return "", e
+		return nil, e
 	}
 	var errText bytes.Buffer
 	cmd.Stderr = &errText
 	if e = cmd.Start(); e != nil {
 		in.Close()
-		return "", e
+		out.Close()
+		return nil, e
 	}
-	s, e := bufio.NewReader(out).ReadString('\n')
-	path := strings.TrimSpace(s)
-	ref := currentMount(p, true)
-	if e != nil || !strings.HasPrefix(path, "/run/discforge-udf-") || ref.path != path {
+	m := &sessionMount{in: in, done: make(chan struct{}), reply: make(chan string, 1)}
+	go func() {
+		scanner := bufio.NewScanner(out)
+		for scanner.Scan() {
+			m.reply <- scanner.Text()
+		}
+		m.err = cmd.Wait()
+		if m.err != nil {
+			m.err = fmt.Errorf("挂载助手执行失败：%w %s", m.err, strings.TrimSpace(errText.String()))
+		}
+		close(m.done)
+	}()
+	select {
+	case <-ctx.Done():
+		// Closing stdin also releases a privileged child we cannot signal.
 		in.Close()
-		cmd.Wait()
-		return "", fmt.Errorf("未取得授权或挂载失败。请确认已安装映刻挂载助手，桌面已运行 polkit 认证代理。%s", errText.String())
+		_ = cmd.Process.Signal(os.Interrupt)
+		return nil, ctx.Err()
+	case <-m.done:
+		in.Close()
+		if m.err != nil {
+			return nil, m.err
+		}
+		return nil, fmt.Errorf("未取得授权或挂载失败，请检查 polkit 认证代理")
+	case path := <-m.reply:
+		m.ref.path = path
+		return m, nil
 	}
-	m := &sessionMount{in: in, ref: ref, done: make(chan struct{})}
-	sessions[p] = m
-	go func() { m.err = cmd.Wait(); close(m.done) }()
-	return path, nil
 }
 func closeSession(p string) error {
 	m := sessions[p]
 	if m == nil {
 		return nil
 	}
-	delete(sessions, p)
-	m.in.Close()
-	<-m.done
-	return m.err
+	select {
+	case <-m.done:
+	default:
+		if _, e := io.WriteString(m.in, "unmount\n"); e != nil {
+			return fmt.Errorf("无法通知挂载助手：%w", e)
+		}
+	}
+	select {
+	case msg := <-m.reply:
+		if msg == "busy" {
+			return fmt.Errorf("挂载目录仍被占用，请关闭文件管理器及使用光盘的程序，再重试卸载")
+		}
+		return fmt.Errorf("无法卸载光盘，已停止操作")
+	case <-time.After(5 * time.Second):
+		return fmt.Errorf("卸载尚未完成，请稍后重试")
+	case <-m.done:
+		delete(sessions, p)
+		m.in.Close()
+		if m.err != nil {
+			return m.err
+		}
+		if currentMount(p, true) == m.ref {
+			return fmt.Errorf("光盘仍处于挂载状态")
+		}
+		return nil
+	}
 }

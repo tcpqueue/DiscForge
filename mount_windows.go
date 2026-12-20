@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 func releaseMounted()               {}
 func releaseForDevice(string) error { return nil }
@@ -13,4 +16,4 @@ func mount(p string, unmount bool) (string, error) {
 	}
 	return p + "\\", nil
 }
-func sessionUDF(p string) (string, error) { return mount(p, false) }
+func sessionUDF(_ context.Context, p string) (string, error) { return mount(p, false) }

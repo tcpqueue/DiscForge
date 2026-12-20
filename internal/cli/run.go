@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -47,7 +48,7 @@ func Run(args []string, out, errOut io.Writer) (int, bool) {
 	case "--help", "-h", "help":
 		fmt.Fprint(out, help)
 	case "ls", "extract", "verify", "sum", "iso", "burn", "copy", "report":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if e := execute(ctx, args, out, errOut); e != nil {
 			if e == flag.ErrHelp {
@@ -160,7 +161,7 @@ func execute(ctx context.Context, args []string, out, errors io.Writer) error {
 				return usage
 			}
 			if temp == "" {
-				opt.Temp = app.LoadPreferences().Stage
+				opt.Temp = storage.PreferredStage(app.LoadPreferences().Stage)
 			}
 			if op == "copy" {
 				if len(a) != 1 || !strings.HasPrefix(a[0], "device:") || strings.EqualFold(a[0], "device:"+target) {
@@ -244,7 +245,8 @@ func execute(ctx context.Context, args []string, out, errors io.Writer) error {
 	case "extract":
 		e = extract(src.v, a[1])
 	case "sum":
-		_, e = src.v.SaveManifest(a[1])
+		_, e = src.v.WithSourceCheck(src.check).SaveManifest(a[1])
+		return e
 	case "verify":
 		var n int
 		var summary string

@@ -46,7 +46,8 @@ func manifest(verify bool) {
 		if verify {
 			count, e = vol.CheckManifest(p)
 		} else {
-			count, e = vol.SaveManifest(p)
+			count, e = vol.WithSourceCheck(ensureSource).SaveManifest(p)
+			return e
 		}
 		if e != nil {
 			return e
@@ -168,7 +169,7 @@ func compactDisc() {
 		if e := storage.NewPath(name); e != nil {
 			return e
 		}
-		lease, e := storage.LeaseDir(preferences.Stage)
+		lease, e := storage.LeaseDir(storage.PreferredStage(preferences.Stage))
 		if e != nil {
 			return e
 		}
@@ -210,7 +211,7 @@ func copyDrive() {
 			if !confirm(fmt.Sprintf("从 %s 复制到 %s 的空白盘。\n重新刻录当前可见目录（%s），不复制启动区、音轨、已隐藏内容或历史会话。目标盘保持开放并回读校验。", dev, target, vol.FormatName())) {
 				return
 			}
-			opt := app.WriteOptions{Target: target, Source: dev, Progress: reportProgress, Temp: preferences.Stage, CheckSource: ensureSource, Speed: []int{0, -1, -2, 2, 4, 8, 16}[prefs.rate]}
+			opt := app.WriteOptions{Target: target, Source: dev, Progress: reportProgress, Temp: storage.PreferredStage(preferences.Stage), CheckSource: ensureSource, Speed: []int{0, -1, -2, 2, 4, 8, 16}[prefs.rate]}
 			task("正在检查第二台光驱…", func() error {
 				if e := ensureSource(); e != nil {
 					return e

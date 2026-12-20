@@ -124,6 +124,13 @@ func (v *Volume) manifest(path string, verify bool) (int, error) {
 			return 0, e
 		}
 		defer f.Close()
+		info, e := f.Stat()
+		if e != nil {
+			return 0, e
+		}
+		if !info.Mode().IsRegular() || !os.SameFile(st, info) || info.Size() != st.Size() || !info.ModTime().Equal(st.ModTime()) {
+			return 0, fmt.Errorf("校验清单已变化")
+		}
 		scan := bufio.NewScanner(io.LimitReader(f, (64<<20)+1))
 		for scan.Scan() {
 			if e = transfer.Err(v.Context); e != nil {
@@ -179,7 +186,7 @@ func (v *Volume) manifest(path string, verify bool) (int, error) {
 	if verify {
 		e = run(nil)
 	} else {
-		e = storage.Output(v.Context, path, run)
+		e = storage.VerifiedOutput(v.Context, path, run, func(*os.File) error { return v.beforePublish() })
 	}
 	if e != nil {
 		return 0, e

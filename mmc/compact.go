@@ -11,7 +11,7 @@ import (
 )
 
 func (s Status) CanCompact() bool {
-	return s.Random() && s.Valid && !s.ReadOnly && s.State == 1 && !s.Open && s.randomUDF != nil && s.Total >= 768
+	return s.Random() && !s.BackgroundFormatting() && s.Valid && !s.ReadOnly && s.State == 1 && !s.Open && s.randomUDF != nil && s.Total >= 768
 }
 func (s Status) RecordedBytes() int64 {
 	if s.Random() && s.Total > 0 {
@@ -60,10 +60,7 @@ func (d *Drive) Compact(s Status, path string, stage *os.File, status func(strin
 		return 0, fmt.Errorf("没有可回收的空间")
 	}
 	total := s.RecordedBytes()
-	if e = storage.Check(filepath.Dir(path), total); e != nil {
-		return 0, e
-	}
-	if e = storage.Check(filepath.Dir(stage.Name()), size); e != nil {
+	if e = storage.CheckPair(filepath.Dir(path), total, filepath.Dir(stage.Name()), size); e != nil {
 		return 0, e
 	}
 	if e = d.enter(transfer.Staging); e != nil {

@@ -77,10 +77,13 @@ func (cache signatureCache) readSessions(r io.ReaderAt, starts []int, end int, r
 		return ud, nil
 	}
 	if lastI == lastU && ud != nil {
-		ud.Mixed = true
+		ud.Mixed, ud.bridge = true, true
 		return ud, nil
 	}
 	is, ie = OpenISO(r, starts[lastI])
+	if ie == nil && (is.End <= starts[lastI] || is.End > end) {
+		ie = fmt.Errorf("%w：ISO 会话长度异常", ErrCorruptMetadata)
+	}
 	if ie != nil {
 		is = nil
 	}

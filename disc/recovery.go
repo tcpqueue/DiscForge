@@ -51,6 +51,7 @@ func readSequence(r io.ReaderAt, anchor []byte, off, start, end int) (l, d []byt
 type udfTreeReader struct {
 	io.ReaderAt
 	remaining int
+	mapChecks int // shared by all trees, including backup attempts
 }
 
 func (r *udfTreeReader) ReadAt(p []byte, off int64) (int, error) {
@@ -67,6 +68,27 @@ func (r *udfTreeReader) ReadAt(p []byte, off int64) (int, error) {
 func openUDFAt(r io.ReaderAt, start, end int, latest bool) (*Volume, error) {
 	if start < 0 || int64(start) >= 1<<31 || int64(end) <= int64(start)+256 || int64(end) >= 1<<31 {
 		return nil, fmt.Errorf("UDF 记录范围异常")
+	}
+	// An anchor alone may point to a previous filesystem after a switch to ISO.
+	var vrs [16 * B]byte
+	if _, e := r.ReadAt(vrs[:], int64(start+16)*B); e != nil {
+		return nil, e
+	}
+	bea, nsr := false, false
+	for i := 0; i < len(vrs); i += B {
+		switch string(vrs[i+1 : i+6]) {
+		case "BEA01":
+			bea = true
+		case "NSR02", "NSR03":
+			if bea {
+				nsr = true
+			}
+		case "TEA01":
+			bea = false
+		}
+	}
+	if !nsr {
+		return nil, fmt.Errorf("缺少 UDF 卷识别序列")
 	}
 	a, e := anchorAt(r, start+256, start, end)
 	recovered := e != nil

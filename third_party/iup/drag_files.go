@@ -3,10 +3,12 @@ package iup
 
 /*
 #include "iup.h"
+extern int dfEnd(void*,int);
 extern int dfBegin(void*,int,int);
 extern int dfSize(void*,char*);
 extern int dfData(void*,char*,void*,int);
 static void dfBind(Ihandle *h) {
+ IupSetCallback(h,"DRAGEND_CB",(Icallback)dfEnd);
  IupSetCallback(h,"DRAGBEGIN_CB",(Icallback)dfBegin);
  IupSetCallback(h,"DRAGDATASIZE_CB",(Icallback)dfSize);
  IupSetCallback(h,"DRAGDATA_CB",(Icallback)dfData);
@@ -20,8 +22,11 @@ import (
 
 var dragRead func() []byte
 var dragBytes []byte
+var dragDone bool
+var dragEnd func(bool)
 
-func BindFileDrag(h Ihandle, fn func() []byte) {
+func BindFileDrag(h Ihandle, fn func() []byte, done func(bool)) {
+	dragEnd = done
 	dragRead = fn
 	typ := "text/uri-list"
 	if runtime.GOOS == "windows" {
@@ -36,13 +41,24 @@ func BindFileDrag(h Ihandle, fn func() []byte) {
 }
 
 //export dfBegin
-func dfBegin(ih unsafe.Pointer, x, y C.int) C.int { dragBytes = nil; return -2 }
+func dfBegin(ih unsafe.Pointer, x, y C.int) C.int { dragBytes = nil; dragDone = false; return -2 }
+
+//export dfEnd
+func dfEnd(ih unsafe.Pointer, action C.int) C.int {
+	dragBytes = nil
+	dragDone = true
+	if dragEnd != nil {
+		dragEnd(action >= 0)
+	}
+	return -2
+}
 
 func dragPayload(t *C.char) []byte {
 	if runtime.GOOS == "linux" && C.GoString(t) == "text/ukui_idm" {
 		return []byte("ukui_idm")
 	}
-	if dragBytes == nil {
+	if !dragDone {
+		dragDone = true
 		dragBytes = dragRead()
 	}
 	return dragBytes

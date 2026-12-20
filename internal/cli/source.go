@@ -25,12 +25,27 @@ type ctxFile struct {
 	ctx context.Context
 }
 
+func (c ctxFile) ScanErr() error { return c.ctx.Err() }
 func (c ctxFile) ReadAt(b []byte, off int64) (int, error) {
-	if e := c.ctx.Err(); e != nil {
+	if e := c.ScanErr(); e != nil {
 		return 0, e
 	}
 	return c.File.ReadAt(b, off)
 }
+
+// Rock Ridge can replace the name view of a single ISO session only.
+// Reopening a merged directory as ISO would discard its UDF entries.
+func preferRockRidge(v *disc.Volume, r io.ReaderAt, end int) (*disc.Volume, error) {
+	if v.Format != "ISO" || v.Mixed || v.Partial {
+		return v, nil
+	}
+	q, e := disc.OpenRockRidge(r, v.Start)
+	if e == nil && q.End > end {
+		return nil, fmt.Errorf("%w：ISO 卷描述符声明的长度超出记录范围", disc.ErrCorruptMetadata)
+	}
+	return q, e
+}
+
 func openSource(ctx context.Context, p string, rr, raw bool, progress disc.Progress) (*source, error) {
 	src := &source{close: func() error { return nil }, check: func() error { return nil }}
 	var e error
@@ -52,8 +67,8 @@ func openSource(ctx context.Context, p string, rr, raw bool, progress disc.Progr
 		src.raw, src.bytes = d, s.RecordedBytes()
 		if !raw {
 			src.v, e = d.ReadProject(s)
-			if e == nil && rr && src.v.Format == "ISO" {
-				src.v, e = disc.OpenRockRidge(d, src.v.Start)
+			if e == nil && rr {
+				src.v, e = preferRockRidge(src.v, d, s.End)
 			}
 		}
 	case strings.EqualFold(filepath.Ext(p), ".dfproj") && !raw:
@@ -91,10 +106,10 @@ func openSource(ctx context.Context, p string, rr, raw bool, progress disc.Progr
 			return ctx.Err()
 		}
 		if !raw {
-			if rr {
-				src.v, e = disc.OpenRockRidge(src.raw, 0)
-			} else {
-				src.v, e = disc.Open(src.raw, 0, int(st.Size()/disc.B))
+			end := int(st.Size() / disc.B)
+			src.v, e = disc.Open(src.raw, 0, end)
+			if e == nil && rr {
+				src.v, e = preferRockRidge(src.v, src.raw, end)
 			}
 		}
 	}
@@ -109,6 +124,10 @@ func openSource(ctx context.Context, p string, rr, raw bool, progress disc.Progr
 	return src, nil
 }
 func extract(v *disc.Volume, dst string) error {
+	if dst == "" {
+		return fmt.Errorf("缺少导出目录")
+	}
+	dst = filepath.Clean(dst)
 	if e := storage.NewPath(dst); e != nil {
 		return e
 	}

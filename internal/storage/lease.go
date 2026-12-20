@@ -27,8 +27,17 @@ func ledger() (string, error) {
 	}
 	return filepath.Join(dir, "discforge", "leases"), nil
 }
+
+// PreferredStage resolves a saved setting. Explicit command-line paths
+// bypass this step and take precedence over the environment.
+func PreferredStage(saved string) string {
+	if os.Getenv("DISCFORGE_TEMP") != "" {
+		return ""
+	}
+	return saved
+}
 func LeaseDir(preferred string) (*Lease, error) {
-	if preferred == "" || os.Getenv("DISCFORGE_TEMP") != "" {
+	if preferred == "" {
 		var e error
 		preferred, e = StageDir()
 		if e != nil {

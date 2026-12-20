@@ -474,6 +474,10 @@ func buildUI() {
 	}))
 	win.SetCallback("K_ANY", iup.KAnyFunc(shortcut))
 	win.SetCallback("CLOSE_CB", iup.CloseFunc(func(H) int {
+		if dragging && !busy {
+			closing = true
+			return iup.IGNORE
+		}
 		if busy {
 			requestStop(true)
 			return iup.IGNORE
@@ -636,6 +640,8 @@ func updateWorkspace(count, total, pending int) {
 	free := size(used) + " / " + size(capacity)
 	if dev == "" {
 		free = "DVD 参考容量  4.38 GiB"
+	} else if medium.BackgroundFormatting() {
+		free = "后台格式化未完成"
 	} else if medium.Unformatted {
 		free = "尚未格式化"
 	} else if medium.ReadOnly {
@@ -658,6 +664,8 @@ func updateWorkspace(count, total, pending int) {
 	case !has:
 	case offlineSource != "":
 		note = "原光盘已断开，列表保留了未保存的修改。请重新连接光驱并放入原盘。"
+	case medium.BackgroundFormatting():
+		note = "DVD+RW 后台格式化未完成。可在光驱工具中选择擦除 / 格式化，继续或等待格式化。"
 	case medium.Unformatted && medium.Profile == 0x2a:
 		note = "双层 DVD+RW 请先使用光驱厂商工具完成格式化。"
 	case medium.Unformatted:

@@ -433,6 +433,23 @@ func checkDriveRemoval(t *testing.T) {
 			t.Fatal("undo restored stale reader")
 		}
 	}
+	// A successful test write must keep even an unedited source tree.
+	trial := fake("trial")
+	state := mmc.Status{State: 1, Profile: 9, End: 320, Key: [32]byte{3}}
+	q := blank()
+	q.R, q.End = trial, state.End
+	if e := q.Root.Folder("保持"); e != nil {
+		t.Fatal(e)
+	}
+	replace(q, trial, trial.Path, "试写", state)
+	trial.Close()
+	releaseProjectDrive(trial.Path, true)
+	if reader != nil || offlineSource != trial.Path || vol != q || vol.Root.Find("保持") == nil {
+		t.Fatal("trial discarded unedited project")
+	}
+	if err := reconnectDrive(trial.Path, fake(trial.Path), state); err != nil {
+		t.Fatal(err)
+	}
 	// A write attempt releases the original handle before opening the
 	// drive exclusively. If that fails, a blank target must stay local.
 	target := fake("write-target")

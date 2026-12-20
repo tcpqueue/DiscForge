@@ -7,6 +7,34 @@ import (
 	"runtime"
 )
 
+func NewOutput(path string) error {
+	if e := NewPath(path); e != nil {
+		return e
+	}
+	return checkPublish(filepath.Dir(path))
+}
+
+func CheckPair(a string, sizeA int64, b string, sizeB int64) error {
+	first, e := volumeID(a)
+	if e != nil {
+		return e
+	}
+	second, e := volumeID(b)
+	if e != nil {
+		return e
+	}
+	if sizeA < 0 || sizeB < 0 {
+		return fmt.Errorf("所需空间超出范围")
+	}
+	if first == second {
+		return Check(a, sizeA+sizeB)
+	}
+	if e := Check(a, sizeA); e != nil {
+		return e
+	}
+	return Check(b, sizeB)
+}
+
 // NewPath is advisory only. Actual output files always use O_EXCL.
 func NewPath(path string) error {
 	_, e := os.Lstat(path)

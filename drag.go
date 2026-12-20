@@ -9,10 +9,51 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 	"unicode/utf16"
 )
 
+// File managers can start copying after the native drag has returned.
+// Keep successful drops alive for a grace period. Never expire an active drag.
+type stagedDrop struct {
+	lease   *storage.Lease
+	expires time.Time
+}
+
+var activeDrop *storage.Lease
+var stagedDrops []stagedDrop
+var cleaningDrops sync.WaitGroup
+var dragging bool
+
+func finishDrag(accepted bool) {
+	if activeDrop != nil {
+		var expiry time.Time
+		if accepted {
+			expiry = time.Now().Add(30 * time.Minute)
+		}
+		stagedDrops = append(stagedDrops, stagedDrop{activeDrop, expiry})
+		activeDrop = nil
+	}
+	dragging = false
+}
+func cleanDrops(now time.Time, all bool) {
+	retained := stagedDrops[:0]
+	for _, drop := range stagedDrops {
+		if !all && drop.expires.After(now) {
+			retained = append(retained, drop)
+			continue
+		}
+		cleaningDrops.Add(1)
+		go func(l *storage.Lease) { defer cleaningDrops.Done(); _ = l.Close() }(drop.lease)
+	}
+	stagedDrops = retained
+}
+func closeDrops() {
+	finishDrag(false)
+	cleanDrops(time.Now(), true)
+	cleaningDrops.Wait()
+}
 func dragFile() []byte {
 	if busy {
 		return nil
@@ -23,9 +64,10 @@ func dragFile() []byte {
 	}
 	// Native drag formats need the paths before this callback returns.
 	// Keep dispatching paint and input events while the worker stages them.
+	dragging = true
 	beginTask("正在准备拖出的文件…")
 	modalDepth++
-	defer func() { modalDepth--; endTask(); refresh(); finishClose() }()
+	defer func() { modalDepth--; endTask(); refresh() }()
 	var dir string
 	var lease *storage.Lease
 	result := make(chan error, 1)
@@ -37,7 +79,7 @@ func dragFile() []byte {
 			}
 			result <- err
 		}()
-		lease, err = storage.LeaseDir(preferences.Stage)
+		lease, err = storage.LeaseDir(storage.PreferredStage(preferences.Stage))
 		if err == nil {
 			dir, err = stageDragAt(nodes, lease.Dir)
 		}
@@ -54,7 +96,7 @@ wait:
 				notify(e.Error())
 				return nil
 			}
-			stagedLeases = append(stagedLeases, lease)
+			activeDrop = lease
 			break wait
 		case <-ticker.C:
 			updateActivity()

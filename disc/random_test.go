@@ -48,6 +48,14 @@ func TestRandomGenerations(t *testing.T) {
 				}
 				for _, at := range []int{256, capacity - 257, capacity - 1} {
 					copy(image[at*B:], p.Anchor(at))
+					if rev < 0x200 {
+						for _, off := range []int{20, 28} {
+							lba := u(p.Anchor(at), off)
+							if h(image[lba*B:], 62) != 2 {
+								t.Fatal("wrong primary interchange level")
+							}
+						}
+					}
 				}
 				v, e = OpenUDF(r, p.End)
 				interopOK(t, e)

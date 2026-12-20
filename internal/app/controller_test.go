@@ -26,7 +26,7 @@ func (r *recorder) Release(p string) error {
 	}
 	return nil
 }
-func (r *recorder) Session(p string) (string, error) { panic("mount") }
+func (r *recorder) Session(_ context.Context, p string) (string, error) { panic("mount") }
 func TestControllerQuietAndRelease(t *testing.T) {
 	r := &recorder{}
 	c := Controller{r, r}
@@ -43,7 +43,9 @@ func TestControllerQuietAndRelease(t *testing.T) {
 	}
 	r.cancel = nil
 	c.Exclusive(context.Background(), "fake")
-	if r.calls != "QRRW" {
+	c.Mounts = nil
+	c.Exclusive(context.Background(), "fake")
+	if r.calls != "QRRWW" {
 		t.Fatal(r.calls)
 	}
 }

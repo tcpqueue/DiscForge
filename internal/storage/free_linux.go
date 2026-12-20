@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"fmt"
 	"golang.org/x/sys/unix"
+	"math"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -12,7 +14,39 @@ func available(dir string) (uint64, error) {
 	if err := syscall.Statfs(dir, &s); err != nil {
 		return 0, err
 	}
-	return uint64(s.Bavail) * uint64(s.Bsize), nil
+	unit := s.Frsize
+	if unit == 0 {
+		unit = s.Bsize
+	}
+	if unit <= 0 || uint64(s.Bavail) > math.MaxUint64/uint64(unit) {
+		return 0, fmt.Errorf("文件系统容量异常")
+	}
+	return uint64(s.Bavail) * uint64(unit), nil
+}
+func volumeID(dir string) (uint64, error) {
+	var s syscall.Stat_t
+	e := syscall.Stat(dir, &s)
+	return uint64(s.Dev), e
+}
+
+// Probe both exclusive installation mechanisms before reading a large
+// source. Never fall back to a check followed by a replacing rename.
+func checkPublish(dir string) error {
+	sub, e := os.MkdirTemp(dir, ".discforge-probe-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(sub)
+	src, dst := filepath.Join(sub, "from"), filepath.Join(sub, "to")
+	if e = os.WriteFile(src, nil, 0600); e != nil {
+		return e
+	}
+	defer os.Remove(src)
+	defer os.Remove(dst)
+	if e = Publish(src, dst); e != nil {
+		return fmt.Errorf("目标文件系统不支持安全保存，请更换目录：%w", e)
+	}
+	return nil
 }
 func SyncDir(dir string) error {
 	f, e := os.Open(dir)

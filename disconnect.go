@@ -39,7 +39,8 @@ func disconnectDrive(p string) {
 	finishDisconnect(p)
 }
 
-func finishDisconnect(p string) {
+func finishDisconnect(p string) { releaseProjectDrive(p, false) }
+func releaseProjectDrive(p string, preserve bool) {
 	advancedBD = false
 	reader = nil
 	previousFailed = ""
@@ -47,7 +48,7 @@ func finishDisconnect(p string) {
 		// An empty disc contributed no files, so this is still a local project.
 		dev, medium, sourceName = "", mmc.Status{}, "新建项目"
 		refresh()
-	} else if dirtyProject() {
+	} else if preserve || dirtyProject() {
 		offlineSource = p
 		sourceName = "原光盘已断开"
 		refresh()

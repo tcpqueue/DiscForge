@@ -17,7 +17,7 @@ func Output(ctx context.Context, p string, write func(io.Writer) error) error {
 // VerifiedOutput keeps the requested name unavailable until the flushed
 // temporary file has passed readback. The verifier reads via ReadAt.
 func VerifiedOutput(ctx context.Context, p string, write func(io.Writer) error, verify func(*os.File) error) error {
-	if e := NewPath(p); e != nil {
+	if e := NewOutput(p); e != nil {
 		return e
 	}
 	f, e := os.CreateTemp(filepath.Dir(p), ".discforge-output-*")

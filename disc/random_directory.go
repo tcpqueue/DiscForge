@@ -97,6 +97,9 @@ func (p RandomUDF) writeDescriptors(a *writer, hdr []byte, limit, offset, metaFE
 			}
 			switch id {
 			case 1:
+				if rev < 0x200 {
+					s(b, 62, 2)
+				}
 				copy(b[72:200], p.setID[:])
 			case 4:
 				s(b, 44, rev)

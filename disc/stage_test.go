@@ -172,6 +172,7 @@ func assertActiveSession(t *testing.T, raw []byte, starts []int, kind, kept, his
 	if e = q.Root.Folder("本次追加"); e != nil {
 		t.Fatal(e)
 	}
+	checkSavedSession(t, q, "本次追加", history)
 	f, e := os.CreateTemp(t.TempDir(), "session")
 	if e != nil {
 		t.Fatal(e)

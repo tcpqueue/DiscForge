@@ -185,6 +185,14 @@ func (d *Drive) get(op, mode byte, addr, n int) ([]byte, error) {
 
 var readBuffers = sync.Pool{New: func() any { return new([16 * B]byte) }}
 
+// ScanErr keeps long metadata scans cancellable under the same rules as reads.
+func (d *Drive) ScanErr() error {
+	if d.canWrite() {
+		return nil
+	}
+	return transfer.Err(d.Context)
+}
+
 func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 || off > (1<<32)*B-int64(len(p)) {
 		return 0, io.ErrUnexpectedEOF
@@ -197,10 +205,8 @@ func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
 		}
 	}()
 	for len(p) > 0 {
-		if !d.canWrite() {
-			if err := transfer.Err(d.Context); err != nil {
-				return n, err
-			}
+		if err := d.ScanErr(); err != nil {
+			return n, err
 		}
 		first := int(off % B)
 		count := (len(p) + first + B - 1) / B
@@ -379,7 +385,7 @@ func (d *Drive) Probe() (s Status, err error) {
 			} // preserve the medium fingerprint
 			prev = l
 			if _, e = d.ReadAt(b, int64(l)*B); e != nil {
-				if s.CD() && s.State == 2 && !s.Open && l == s.End-1 && l > s.Start+16 && errors.Is(e, errUnreadableSector) {
+				if (s.Profile == 0x08 || s.CD()) && s.State == 2 && !s.Open && l == s.End-1 && l > s.Start+16 && errors.Is(e, errUnreadableSector) {
 					// Closed CDs may end in unreadable run-out. Never use this
 					// weaker fingerprint to authorize a write or maintenance.
 					s.ReadOnly = true
@@ -679,6 +685,11 @@ func (d *Drive) MaintenanceProgress(expect Status, erase bool, report func(strin
 	}
 	if e = d.enter(transfer.Finalizing); e != nil {
 		return e
+	}
+	if s.CD() || s.minus() {
+		if e = d.repairMode(); e != nil {
+			return e
+		}
 	}
 	return d.finish(s, false)
 }

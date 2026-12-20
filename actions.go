@@ -74,7 +74,7 @@ func manage() {
 		return
 	case "按首个 UDF 会话挂载…":
 		var q string
-		task("等待系统授权并只读挂载首个 UDF 会话…", func() error { var e error; q, e = backend.Session(p); return e }, func() { openFolder(q); notify("已挂载，可选择读出挂载目录并合并") })
+		task("等待系统授权并只读挂载首个 UDF 会话…", func() error { var e error; q, e = backend.Session(vol.Context, p); return e }, func() { openFolder(q); notify("已挂载，可选择读出挂载目录并合并") })
 		return
 	case "恢复长文件名":
 		recoverNames()
@@ -119,6 +119,9 @@ func manage() {
 			warn = "快速擦除会使所有目录失效，请先备份。"
 			if status.Random() {
 				warn = "这将覆盖整盘数据或初始化未格式化盘。操作不可恢复，耗时可能很长。"
+				if status.BackgroundFormatting() {
+					warn = "此操作只会继续或等待 DVD+RW 后台格式化，不会清空已有数据。请勿断电或退盘。"
+				}
 			}
 		}
 		if dirtyProject() {
@@ -227,8 +230,8 @@ func mountWarning() string {
 	return ""
 }
 func saveImage(p string) {
-	if vol.Mixed || vol.Partial {
-		message("混合盘请先转存为新项目。")
+	if (vol.Mixed || vol.Partial || vol.Recovered()) && !vol.CanMasterUDF() {
+		message("混合、恢复或不完整目录请先转存为新项目。")
 		return
 	}
 	if vol.Format != "UDF" {
@@ -236,7 +239,7 @@ func saveImage(p string) {
 			if e := ensureSource(); e != nil {
 				return e
 			}
-			return vol.Save(p)
+			return vol.WithSourceCheck(ensureSource).Save(p)
 		}, func() { savedImage(p) })
 		return
 	}
@@ -248,7 +251,7 @@ func saveImage(p string) {
 			if e := ensureSource(); e != nil {
 				return e
 			}
-			return vol.MasterUDF(p)
+			return vol.WithSourceCheck(ensureSource).MasterUDF(p)
 		}, func() { savedImage(p) })
 		return
 	}
@@ -262,12 +265,12 @@ func saveImage(p string) {
 			if e := ensureSource(); e != nil {
 				return e
 			}
-			return vol.MasterUDF(p)
+			return vol.WithSourceCheck(ensureSource).MasterUDF(p)
 		}
 		if e := ensureSource(); e != nil {
 			return e
 		}
-		return vol.Save(p)
+		return vol.WithSourceCheck(ensureSource).Save(p)
 	}, func() { savedImage(p) })
 }
 

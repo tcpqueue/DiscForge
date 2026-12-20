@@ -7,6 +7,38 @@ import (
 	"time"
 )
 
+// An interrupted track is not blank. Do not run setupMode, which also
+// changes the packet format and requires an empty track.
+func (d *Drive) repairMode() error {
+	p, e := d.page(5)
+	if e != nil {
+		return e
+	}
+	if len(p) < 16 || p[2]&0x10 != 0 {
+		return fmt.Errorf("无法确认光驱写入参数，未关闭会话")
+	}
+	if p[3]&0xc0 == 0xc0 {
+		return nil
+	}
+	buf := make([]byte, 8+len(p))
+	copy(buf[8:], p)
+	buf[8] &= 0x3f
+	buf[11] |= 0xc0
+	c := []byte{0x55, 0x10, 0, 0, 0, 0, 0, 0, 0, 0}
+	be.PutUint16(c[7:], uint16(len(buf)))
+	if e = d.cmd(c, buf, true); e != nil {
+		return e
+	}
+	q, e := d.page(5)
+	if e != nil {
+		return e
+	}
+	if len(q) < 16 || q[3]&0xc0 != 0xc0 || q[2]&0x10 != 0 {
+		return fmt.Errorf("光驱未确认保留追加能力，未关闭会话")
+	}
+	return nil
+}
+
 func commandTimeout(op byte) uint32 {
 	switch op {
 	case 0x04, 0xa1:
@@ -82,7 +114,7 @@ func (d *Drive) waitMaintenance(s Status, blank bool, report func(string), deadl
 			if err != nil {
 				return fmt.Errorf("操作后无法复查光盘：%w", err)
 			}
-			if q.Profile != s.Profile || q.ReadOnly || q.Unformatted || q.Open ||
+			if q.Profile != s.Profile || q.ReadOnly || q.Unformatted || q.BackgroundFormatting() || q.Open ||
 				blank && (q.State != 0 || !q.Valid) || !blank && q.Total < 320 {
 				return fmt.Errorf("光驱未确认操作结果，请重新读取盘片")
 			}
@@ -113,7 +145,7 @@ func (d *Drive) waitMaintenance(s Status, blank bool, report func(string), deadl
 // Quick Grow Last Border (13h) to initialize a new volume.
 func formatDescriptor(s Status, f []byte) ([]byte, error) {
 	choices := map[int][]byte{0x12: {0}, 0x13: {0x10, 0, 0x15}, 0x1a: {0x26}, 0x43: {0x30}}
-	if len(f) < 12 || int(f[3])+4 > len(f) || f[3]%8 != 0 || f[8]&3 != 1 {
+	if len(f) < 12 || int(f[3])+4 > len(f) || f[3]%8 != 0 || (f[8]&3 != 1 && !(s.Profile == 0x1a && s.background == 1 && f[8]&3 == 2)) {
 		return nil, fmt.Errorf("格式容量或当前介质状态异常")
 	}
 	for _, typ := range choices[s.Profile] {

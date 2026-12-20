@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func Open(r io.ReaderAt, start, end int) (*Volume, error) {
@@ -188,9 +189,36 @@ func verifyTree(root *Node, reopened *Volume, r io.ReaderAt, report Progress) {
 // always use the drive's NWA and capacity, never this image bound.
 const maxUDFImageBlocks = 70000000
 
+// WithSourceCheck returns a view whose outputs must pass a final source
+// identity check. It does not change the original project or its tree.
+func (v *Volume) WithSourceCheck(fn func() error) *Volume {
+	c := *v
+	c.checkSource = fn
+	return &c
+}
+func (v *Volume) beforePublish() error {
+	if err := transfer.Err(v.Context); err != nil {
+		return err
+	}
+	if v.checkSource != nil {
+		if err := v.checkSource(); err != nil {
+			return err
+		}
+	}
+	return transfer.Err(v.Context)
+}
+
 func (v *Volume) Save(path string) (err error) {
 	defer caught(&err)
-	check(storage.NewPath(path))
+	// An image has no TOC telling readers to start at the latest track.
+	// Repack these views at sector zero, leaving physical append unchanged.
+	if v.MasteredSession() || v.HistoryTrack() > 0 || v.Start > 0 {
+		c, e := v.Standalone()
+		check(e)
+		return c.Save(path)
+	}
+	need(!v.Mixed && !v.Partial && !v.Recovered(), "请先转存完整的当前目录")
+	check(storage.NewOutput(path))
 	tmp, e := os.CreateTemp(filepath.Dir(path), ".disc-*")
 	check(e)
 	defer os.Remove(tmp.Name())
@@ -215,14 +243,14 @@ func (v *Volume) Save(path string) (err error) {
 	if start > 0 && v.Format == "ISO" {
 		_, e = tmp.WriteAt(read(tmp, start+16, 3*B), 16*B)
 		check(e)
-		q, e := OpenISO(tmp, 0)
+		q, e := Open(tmp, 0, start+int(size/B))
 		check(e)
-		need(q.End == start+int(size/B), "新会话目录切换失败")
+		need(q.Format == "ISO" && q.End == start+int(size/B), "新会话目录切换失败")
 	}
 	v.Progress.Stage("正在同步镜像文件")
 	check(tmp.Sync())
 	check(tmp.Close())
-	check(transfer.Err(v.Context))
+	check(v.beforePublish())
 	check(storage.Publish(tmp.Name(), path))
 	if v.Progress != nil {
 		v.Progress("正在保存镜像", total, total)
@@ -336,20 +364,75 @@ func (cache signatureCache) scan(r io.ReaderAt, starts []int) (iso, udf bool, er
 	}
 	return
 }
+
+// Match Find's EqualFold semantics without rescanning the directory on
+// every collision. SimpleFold cycles in ascending code point order.
+func historyKey(name string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return r
+			}
+			r = next
+		}
+	}, name)
+}
+
+func sameExtents(a, b []Extent) bool {
+	if len(a) == 0 || len(a) != len(b) {
+		return false
+	}
+	for i, x := range a {
+		if x != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func (v *Volume) MergeOther(other *Volume) (err error) {
 	defer caught(&err)
 	need(other != nil && other.Root != nil, "没有可合并的目录")
-	root := *v.Root
-	root.Kids = append([]*Node(nil), root.Kids...)
-	for _, k := range other.Clone().Root.Kids {
-		if old := root.Find(k.Name); old != nil && len(old.Ext) > 0 && fmt.Sprint(old.Ext) == fmt.Sprint(k.Ext) {
-			continue
+	kids := append([]*Node(nil), v.Root.Kids...)
+	seen := make(map[string]*Node, len(kids))
+	suffix := map[string]int{}
+	for _, k := range kids {
+		key := historyKey(k.Name)
+		if seen[key] == nil {
+			seen[key] = k
 		}
-		k.Name = SafeName(&root, k.Name)
-		k.Other = true
-		root.Kids = append(root.Kids, k)
 	}
-	v.Root.Kids = root.Kids
+	for _, k := range other.Clone().Root.Kids {
+		key := historyKey(k.Name)
+		if old := seen[key]; old != nil {
+			if sameExtents(old.Ext, k.Ext) {
+				continue
+			}
+			// Display history even for nonportable names. Export validates each component.
+			name, base := k.Name, key
+			i := suffix[base]
+			if i < 2 {
+				i = 2
+			}
+			for seen[key] != nil {
+				s := fmt.Sprintf(" (%d)", i)
+				if valid(name) {
+					k.Name = fitName(name, s)
+				} else {
+					k.Name = name + s
+				}
+				key = historyKey(k.Name)
+				i++
+			}
+			suffix[base] = i
+		}
+		k.Other = true
+		seen[key] = k
+		kids = append(kids, k)
+	}
+	v.Root.Kids = kids
+	v.bridge = false
 	v.Mixed = true
 	return nil
 }

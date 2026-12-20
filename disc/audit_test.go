@@ -1,0 +1,221 @@
+package disc
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAuditOutputGuards(t *testing.T) {
+	v := New("UDF", "test")
+	path := filepath.Join(t.TempDir(), "a")
+	interopOK(t, os.WriteFile(path, []byte("test"), 0600))
+	_, e := v.Root.Add(path)
+	interopOK(t, e)
+	changed := errors.New("source changed")
+	calls := 0
+	q := v.WithSourceCheck(func() error { calls++; return changed })
+	for i, save := range []func(string) error{q.Save, q.MasterUDF, q.SaveProject, func(s string) error { _, e := q.SaveManifest(s); return e }} {
+		dir := t.TempDir()
+		e := save(filepath.Join(dir, "target"))
+		list, x := os.ReadDir(dir)
+		interopOK(t, x)
+		if !errors.Is(e, changed) || calls != i+1 || len(list) > 0 {
+			t.Fatal(i, e, calls, list)
+		}
+	}
+	if v.checkSource != nil {
+		t.Fatal("leaked operation callback")
+	}
+}
+func TestAuditBridgeMaster(t *testing.T) {
+	for _, rev := range []int{0x102, 0x150} {
+		v := New("UDF", "bridge")
+		interopOK(t, v.SetUDFRevision(rev))
+		interopOK(t, v.Root.Folder("only"))
+		var buf bytes.Buffer
+		interopOK(t, v.Build(&buf, 0, 65536))
+		raw := buf.Bytes()
+		copy(raw[19*B+1:], "CD001")
+		q, e := ReadSessions(bytes.NewReader(raw), []int{0}, len(raw)/B, nil)
+		interopOK(t, e)
+		if !q.Mixed || q.Writable() || !q.CanMasterUDF() {
+			t.Fatal("bridge")
+		}
+		name := filepath.Join(t.TempDir(), "out.iso")
+		interopOK(t, q.MasterUDF(name))
+		data, e := os.ReadFile(name)
+		interopOK(t, e)
+		x, e := ReadSessions(bytes.NewReader(data), []int{0}, len(data)/B, nil)
+		interopOK(t, e)
+		if x.Mixed || x.Root.Find("only") == nil || x.UDFRevision() != rev || !q.Mixed {
+			t.Fatal("independent view")
+		}
+		q.Partial = true
+		if q.MasterUDF(name+"other") == nil {
+			t.Fatal("published partial view")
+		}
+	}
+}
+func TestAuditHistoryCollisions(t *testing.T) {
+	q, past := New("UDF", "base"), New("ISO", "old")
+	q.Mixed, q.bridge = true, true
+	q.Root.Kids = []*Node{{Name: "Key.txt"}}
+	past.Root.Kids = []*Node{{Name: "Key.txt"}, {Name: "Key.txt"}, {Name: "CON"}, {Name: "con"}}
+	interopOK(t, q.MergeOther(past))
+	if q.CanMasterUDF() || q.Root.Find("Key (2).txt") == nil || q.Root.Find("Key (3).txt") == nil || q.Root.Find("con (2)") == nil || past.Root.Kids[0].Other {
+		t.Fatal("history merge")
+	}
+}
+
+func TestAuditTruncatedMixed(t *testing.T) {
+	var b bytes.Buffer
+	v := New("UDF", "first")
+	interopOK(t, v.Build(&b, 0, 65536))
+	n := b.Len() / B
+	x := New("ISO", "last")
+	interopOK(t, x.Build(&b, n, 65536))
+	q, e := ReadSessions(bytes.NewReader(b.Bytes()), []int{0, n}, b.Len()/B-1, func(i, l int) (int, error) { return n, nil })
+	if e == nil && (!q.Partial || q.Writable()) {
+		t.Fatal("trusted truncated session")
+	}
+}
+
+type cancelledMetadata struct{ *bytes.Reader }
+
+func (cancelledMetadata) ScanErr() error { return context.Canceled }
+
+func TestAuditMapBudget(t *testing.T) {
+	r := &udfTreeReader{mapChecks: (16 << 20) - 1}
+	v := vat{tree: r, base: 10, limit: 12, recordedEnd: 22, mapping: []int{1, 2, 3}, extentBudget: 16}
+	b := make([]byte, 224)
+	w(b, 56, 3*B)
+	w(b, 212, 8)
+	w(b, 216, 3*B)
+	tag(b, 266, 0)
+	payload := func(part int) (err error) { defer caught(&err); v.payload(nil, b, new(Node), part); return nil }
+	if payload(1) == nil {
+		t.Fatal("consecutive mapping checks unbounded")
+	}
+	r.mapChecks = 0
+	r.ReaderAt = &directoryReader{source: cancelledMetadata{bytes.NewReader(nil)}}
+	if e := payload(1); !errors.Is(e, context.Canceled) {
+		t.Fatal("mapping cancellation", e)
+	}
+	v.packet = 4
+	interopOK(t, payload(0))
+	v.spares = map[int]int{0: 16}
+	interopOK(t, payload(0))
+}
+func TestAuditVATIdentities(t *testing.T) {
+	for _, test := range []string{"vat-high", "duplicate", "stale", "strategy", "attributes", "external"} {
+		t.Run(test, func(t *testing.T) {
+			raw := vatFixture(t)
+			end := len(raw) / B
+			q, e := OpenUDF(bytes.NewReader(raw), end)
+			interopOK(t, e)
+			k := q.Root.Find("keep")
+			lba := q.v.loc(k.id, 1)
+			if test == "vat-high" {
+				lba = end - 1
+			}
+			b := raw[lba*B:][:B]
+			n := h(b, 10) + 16
+			if h(b, 0) != 266 {
+				t.Fatal("invalid test fixture")
+			}
+			switch test {
+			case "vat-high":
+				w(b, 204, 1)
+			case "duplicate":
+				w(b, 200, q.v.identity[q.Root])
+			case "stale":
+				w(b, 200, q.v.next)
+			case "strategy":
+				s(b, 20, 4096)
+			case "external":
+				w(b, 136, 64)
+			case "attributes":
+				copy(b[220:], b[216:n])
+				w(b, 208, 4)
+				n += 4
+			}
+			tag(b[:n], 266, u(b, 12))
+			q, e = OpenUDF(bytes.NewReader(raw), end)
+			interopOK(t, e)
+			if q.Writable() || q.Root.Find("keep") == nil {
+				t.Fatal("must keep readable but refuse append")
+			}
+		})
+	}
+}
+func TestAuditNames(t *testing.T) {
+	v := New("ISO", "test")
+	v.Root.Kids = []*Node{{Name: "README;1", Time: time.Unix(1700000000, 0)}}
+	var buf bytes.Buffer
+	interopOK(t, v.Build(&buf, 0, 8192))
+	raw := buf.Bytes()
+	q, e := OpenISO(bytes.NewReader(raw), 0)
+	interopOK(t, e)
+	if q.Root.Find("README;1") == nil {
+		t.Fatal("literal version lost")
+	}
+	// Keep the record size constant, as if generated by a different writer.
+	for i, n := range []string{"README.;1", "FILE.TXT;1"} {
+		desc := raw[(16+i)*B:]
+		d := raw[u(desc, 158)*B:]
+		for j := 0; j < 2; j++ {
+			d = d[int(d[0]):]
+		}
+		clear(d[33:int(d[0])])
+		name := []byte(n)
+		if i == 1 {
+			name = wide(n)
+		}
+		d[32] = byte(len(name))
+		copy(d[33:], name)
+	}
+	q, e = OpenISO(bytes.NewReader(raw), 0)
+	interopOK(t, e)
+	if q.Root.Find("FILE.TXT") == nil {
+		t.Fatal(q.Root.Kids[0].Name)
+	}
+	raw[17*B] = 255
+	q, e = OpenISO(bytes.NewReader(raw), 0)
+	interopOK(t, e)
+	if q.Root.Find("README") == nil {
+		t.Fatal(q.Root.Kids[0].Name)
+	}
+	ce := make([]byte, 28)
+	copy(ce, "CE\x1c\x01")
+	w(ce, 20, 6)
+	ce = append(ce, []byte("NM\x06\x01\x01AST\x04\x01")...)
+	budget := 8192
+	if a := rrInfo(bytes.NewReader([]byte("NM\x06\x01\x00B")), ce, 0, &budget, new(time.Time), 1, new(bool)); a != "AB" {
+		t.Fatal(a)
+	}
+}
+func TestAuditDraftLimits(t *testing.T) {
+	for _, name := range []string{strings.Repeat("a", 104), strings.Repeat("😀", 52)} {
+		if draftName(name) {
+			t.Fatal(name)
+		}
+	}
+	if !draftName(strings.Repeat("a", 103)) {
+		t.Fatal("valid name")
+	}
+	v := New("ISO", "depth")
+	p := v.Root
+	for i := 0; i < 100; i++ {
+		interopOK(t, p.Folder("d"))
+		p = p.Kids[0]
+	}
+	if v.SaveProject(filepath.Join(t.TempDir(), "d.dfproj")) == nil {
+		t.Fatal("accepted unwriteable tree")
+	}
+}

@@ -2,7 +2,6 @@ package disc
 
 import (
 	"discforge/internal/storage"
-	"discforge/internal/transfer"
 	"fmt"
 	"io"
 	"os"
@@ -28,21 +27,24 @@ func (v *Volume) Standalone() (*Volume, error) {
 	return c, nil
 }
 
+// CanMasterUDF allows the UDF view of a bridge, but not a merged history.
+func (v *Volume) CanMasterUDF() bool {
+	return v.Format == "UDF" && !v.Partial && !v.Recovered() && (!v.Mixed || v.bridge)
+}
+
 // MasterUDF creates a closed physical-partition image suitable for read-only
 // virtual DVD drives. It is never used for appendable media.
 func (v *Volume) MasterUDF(path string) (err error) {
 	defer caught(&err)
 	need(v.Format == "UDF", "请选择 UDF")
-	check(storage.NewPath(path))
+	need(v.CanMasterUDF(), "来源不完整或混合目录，请先导出可读文件")
+	check(storage.NewOutput(path))
 	rev := v.UDFRevision()
 	need(knownRevision(rev), "无法按此原始 UDF 版本另存，请先转存到新项目")
-	c := v.Clone()
-	c.v, c.random, c.Start, c.End, c.newRevision = nil, nil, 0, 0, rev
-	c.Root.Walk(func(n *Node) {
-		if !n.Dir && n.Source == "" {
-			n.repack = true
-		}
-	})
+	source := *v
+	source.Mixed, source.bridge = false, false
+	c, e := source.Standalone()
+	check(e)
 	if rev < 0x200 {
 		return c.Save(path)
 	}
@@ -67,7 +69,7 @@ func (v *Volume) MasterUDF(path string) (err error) {
 	finish := func() {
 		check(f.Sync())
 		check(f.Close())
-		check(transfer.Err(v.Context))
+		check(v.beforePublish())
 		check(storage.Publish(f.Name(), path))
 	}
 	c.layout(f, 0, maxUDFImageBlocks)

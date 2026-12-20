@@ -26,6 +26,10 @@ type tree struct {
 
 func (t *tree) name(n *Node) []byte {
 	if t.j {
+		if !n.Dir && strings.HasSuffix(n.Name, ";1") {
+			need(len(wide(n.Name)) <= 202, "带版本后缀的 Joliet 文件名过长")
+			return wide(n.Name + ";1")
+		}
 		return wide(n.Name)
 	}
 	id := t.idx[n]
@@ -278,7 +282,7 @@ func (a *writer) iso(v *Volume) {
 func rrInfo(r io.ReaderAt, tail []byte, depth int, budget *int, modified *time.Time, end int, nameDone *bool) string {
 	need(depth <= 4, "Rock Ridge 目录引用超深")
 	var a string
-
+	var ceLBA, ceOff, ceSize int
 	for len(tail) >= 4 {
 		n := int(tail[2])
 		if n < 4 || n > len(tail) {
@@ -302,13 +306,18 @@ func rrInfo(r io.ReaderAt, tail []byte, depth int, budget *int, modified *time.T
 				need(off < B && size > 0 && size <= 65536 && *budget >= 0, "目录延续区异常")
 				lba := u(tail, 4)
 				need(lba >= 0 && lba <= end-blocks(off+size), "目录延续区超出卷范围")
-				a += rrInfo(r, read(r, lba, off+size)[off:], depth+1, budget, modified, end, nameDone)
-				need(len(a) <= 1024, "Rock Ridge 文件名过长")
+				need(ceSize == 0, "重复的 Rock Ridge 延续区")
+				ceLBA, ceOff, ceSize = lba, off, size
 			}
 		case "ST":
-			return a
+			tail = nil
+			continue
 		}
 		tail = tail[n:]
+	}
+	if ceSize != 0 {
+		a += rrInfo(r, read(r, ceLBA, ceOff+ceSize)[ceOff:], depth+1, budget, modified, end, nameDone)
+		need(len(a) <= 1024, "Rock Ridge 文件名过长")
 	}
 	return a
 }
@@ -386,14 +395,17 @@ func openISO(r io.ReaderAt, start int, rr *bool) (v *Volume, err error) {
 			modified := isoTime(q[18:25])
 			if j {
 				a = text(name)
+				if q[25]&2 == 0 {
+					a = strings.TrimSuffix(a, ";1")
+				}
 			} else {
 				if long := rrInfo(r, q[33+z+(1-z%2):], 0, &budget, &modified, v.End, new(bool)); long != "" {
 					a = long
 					if rr != nil {
 						*rr = true
 					}
-				} else {
-					a = strings.TrimSuffix(a, ";1")
+				} else if q[25]&2 == 0 && strings.HasSuffix(a, ";1") {
+					a = strings.TrimSuffix(strings.TrimSuffix(a, ";1"), ".")
 				}
 			}
 			budget -= 256 + len(a)

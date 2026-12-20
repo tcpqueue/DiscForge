@@ -245,7 +245,12 @@ func TestReviewSense(t *testing.T) {
 	}
 }
 func TestReviewClosedCD(t *testing.T) {
-	d, m := makeTestMedium(9)
+	for _, profile := range []byte{8, 9, 10} {
+		checkClosedCD(t, profile)
+	}
+}
+func checkClosedCD(t *testing.T, profile byte) {
+	d, m := makeTestMedium(profile)
 	m.starts = []int{0}
 	m.ends = []int{640}
 	m.next = 640

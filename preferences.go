@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"discforge/internal/app"
-	"discforge/internal/storage"
 	"fmt"
 	"math"
 	"os"
@@ -11,13 +11,12 @@ import (
 
 type nativeMounts struct{}
 
-func (nativeMounts) Mount(p string, b bool) (string, error) { return mount(p, b) }
-func (nativeMounts) Session(p string) (string, error)       { return sessionUDF(p) }
-func (nativeMounts) Release(p string) error                 { return releaseForDevice(p) }
+func (nativeMounts) Mount(p string, b bool) (string, error)                { return mount(p, b) }
+func (nativeMounts) Session(ctx context.Context, p string) (string, error) { return sessionUDF(ctx, p) }
+func (nativeMounts) Release(p string) error                                { return releaseForDevice(p) }
 
 var backend = app.Controller{Devices: app.Native{}, Mounts: nativeMounts{}}
 var preferences app.Preferences
-var stagedLeases []*storage.Lease
 
 func loadPreferences() {
 	if acceptanceRequested() {

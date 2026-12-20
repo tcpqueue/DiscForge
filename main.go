@@ -823,7 +823,7 @@ func burnMode(trial bool) {
 		} else {
 			return fmt.Errorf("请重新读取目标光驱")
 		}
-		lease, e := storage.LeaseDir(preferences.Stage)
+		lease, e := storage.LeaseDir(storage.PreferredStage(preferences.Stage))
 		if e != nil {
 			return e
 		}
@@ -872,10 +872,15 @@ func burnMode(trial bool) {
 		return nil
 	}, func() {
 		if trial {
-			finishDisconnect(p)
+			releaseProjectDrive(p, true)
 			watching = true
 			nextPoll = time.Time{}
 			message("试写流程完成，盘片状态复查一致。已保留当前项目。")
+			// Reopen through the authorized read path. Quiet polling cannot
+			// prompt UDisks, and reconnectDrive checks the original medium.
+			if !closing && offlineSource == p {
+				loadDrive(p, nil, mmc.Status{})
+			}
 			return
 		}
 		replace(blank(), nil, "", "新建项目", mmc.Status{})
@@ -894,7 +899,7 @@ func burnMode(trial bool) {
 		if released {
 			// A failed write can change a disc. Only the UI thread may
 			// restore a reader, after a fresh probe of the original medium.
-			finishDisconnect(p)
+			releaseProjectDrive(p, trial)
 			watching = true
 			nextPoll = time.Time{}
 		}
@@ -959,19 +964,21 @@ func main() {
 	}
 	iup.SetFocus(files)
 	refresh()
-	iup.BindFileDrag(files, dragFile)
-	defer func() {
-		for _, l := range stagedLeases {
-			l.Close()
-		}
-
-	}()
+	iup.BindFileDrag(files, dragFile, finishDrag)
+	defer closeDrops()
 	timer := iup.Timer()
 	defer timer.Destroy()
 	timer.SetAttribute("TIME", "60")
 	timer.SetCallback("ACTION_CB", iup.TimerActionFunc(func(H) int {
 		if modalDepth != 0 {
 			return iup.DEFAULT
+		}
+		if !dragging {
+			cleanDrops(time.Now(), false)
+			if closing && !busy {
+				finishClose()
+				return iup.DEFAULT
+			}
 		}
 		monitorDPI()
 		dispatchJobs()

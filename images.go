@@ -47,8 +47,9 @@ type scanReader struct {
 	io.ReaderAt
 }
 
+func (s scanReader) ScanErr() error { return transfer.Err(s.ctx) }
 func (s scanReader) ReadAt(p []byte, off int64) (int, error) {
-	if e := transfer.Err(s.ctx); e != nil {
+	if e := s.ScanErr(); e != nil {
 		return 0, e
 	}
 	return s.ReaderAt.ReadAt(p, off)

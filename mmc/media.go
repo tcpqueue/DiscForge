@@ -30,7 +30,13 @@ func (s Status) block() int {
 	}
 	return 16
 }
+func (s Status) BackgroundFormatting() bool {
+	return s.Profile == 0x1a && (s.background == 1 || s.background == 2)
+}
 func (s Status) Writable() error {
+	if s.BackgroundFormatting() {
+		return fmt.Errorf("DVD+RW 后台格式化尚未完成，请在光驱工具中继续或等待完成")
+	}
 	if s.ReadOnly {
 		return fmt.Errorf("只读设备或盘片，请导出或转存")
 	}
@@ -266,11 +272,8 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 	if s.Key != expect.Key || s.Profile != expect.Profile || s.ReadOnly {
 		return fmt.Errorf("介质发生变化或只读")
 	}
-	if s.Unformatted {
+	if s.Unformatted || s.BackgroundFormatting() {
 		return d.format(s, progress)
-	}
-	if s.Profile == 0x1a && s.background == 2 {
-		return fmt.Errorf("DVD+RW 正在后台格式化，暂不能清空")
 	}
 	if s.Total < 320 || s.Total%s.block() != 0 {
 		return fmt.Errorf("容量未对齐")
