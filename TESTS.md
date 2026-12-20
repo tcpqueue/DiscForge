@@ -1,5 +1,12 @@
 # 映刻 DiscForge 验证范围
 
+## 1.2.4 专项回归
+
+- `TestRepeatedProgressSamples` 模拟连续 95 秒的相同状态，检查未知总量、零进度和非零进度的重复上报不会刷新测速时间。
+- `TestWindowDPI` 在 Windows 桌面上模拟 90 秒以上无进展，检查 DVD+RW 后台格式化、等待光驱就绪和格式化进度停滞时的提示。麒麟 `--smoke` 也检查零进度告警和进度恢复后的提示清除。测试使用模拟时间，无需擦除实体光盘。
+- `TestWriteSpeedReporter` 使用可控时钟核对命令行的速度、倍速、每秒输出限制、完成行、阶段切换与重新采样。
+- [1.2.4 组合测试记录](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/DiscForge-1.2.4-matrix.csv)列出两套 Windows 测试构建和三套麒麟虚拟机的验证结果。
+
 ## 1.2.3 专项回归
 
 - `TestWriteSpeedMedium` 在 13 种模拟盘型上检查写入及回读的进度分流，`TestTrialNeverFallsBack` 检查试写不显示实际写入倍速。`TestWriteSpeedDisplay` 使用可控时间验证 CD、DVD、蓝光的换算、停顿、切换阶段和窄窗口显示。Windows 桌面测试检查写速文本是否放得下，麒麟界面测试检查回读时清除倍速。未用实体刻录机标定速度。

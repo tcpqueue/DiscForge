@@ -196,7 +196,7 @@ func shortcut(_ H, c int) int {
 	return iup.IGNORE
 }
 func about() {
-	message("映刻  DiscForge  " + buildinfo.Version + "\n\nISO9660、Joliet、Rock Ridge 和 UDF 数据光盘工具\nGPL-3.0  ·  github.com/tcpqueue/DiscForge")
+	message("映刻  DiscForge  " + buildinfo.Version + "\n\nISO9660、Joliet、Rock Ridge 和 UDF 数据光盘工具\n免费开源，允许商用")
 }
 func projectMenu() {
 	if !listVisible() {

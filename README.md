@@ -7,7 +7,7 @@
 <p align="center">适用于 Windows 和银河麒麟的离线光盘刻录与镜像工具</p>
 
 <p align="center">
-  <a href="https://github.com/tcpqueue/DiscForge/releases/tag/v1.2.3"><strong>下载 1.2.3</strong></a>　·　<a href="GUIDE.md">使用手册</a>　·　<a href="CHANGELOG.md">更新记录</a>　·　<a href="https://github.com/tcpqueue/DiscForge/issues">反馈问题</a>
+  <a href="https://github.com/tcpqueue/DiscForge/releases/tag/v1.2.4"><strong>下载 1.2.4</strong></a>　·　<a href="GUIDE.md">使用手册</a>　·　<a href="CHANGELOG.md">更新记录</a>　·　<a href="https://github.com/tcpqueue/DiscForge/issues">反馈问题</a>
 </p>
 
 用映刻制作 ISO 和 UDF 镜像，向已有数据盘追加文件，或把光盘中的资料导出到本机。没有光驱时，也可以直接打开镜像、整理目录、校验文件。
@@ -18,12 +18,12 @@
 
 | 系统 | 架构 | 下载 |
 | --- | --- | --- |
-| Windows 10 / 11 | x64 | [Windows 便携版](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.3/DiscForge-1.2.3-Windows-x64.zip) |
-| 银河麒麟桌面版 V10 | x86_64 | [DEB 安装包](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.3/discforge_1.2.3_amd64.deb) · [免安装版](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.3/DiscForge-1.2.3-Kylin-x86_64-Portable.tar.gz) |
-| 银河麒麟桌面版 V10 | ARM64 | [DEB 安装包](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.3/discforge_1.2.3_arm64.deb) · [免安装版](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.3/DiscForge-1.2.3-Kylin-ARM64-Portable.tar.gz) |
-| Windows 7 SP1 / 8 / 8.1 | x64 | [旧系统兼容版](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.3/DiscForge-1.2.3-Windows-7-8-x64.zip) · [使用风险](WINDOWS-LEGACY.md) |
+| Windows 10 / 11 | x64 | [Windows 便携版](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/DiscForge-1.2.4-Windows-x64.zip) |
+| 银河麒麟桌面版 V10 | x86_64 | [DEB 安装包](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/discforge_1.2.4_amd64.deb) · [免安装版](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/DiscForge-1.2.4-Kylin-x86_64-Portable.tar.gz) |
+| 银河麒麟桌面版 V10 | ARM64 | [DEB 安装包](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/discforge_1.2.4_arm64.deb) · [免安装版](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/DiscForge-1.2.4-Kylin-ARM64-Portable.tar.gz) |
+| Windows 7 SP1 / 8 / 8.1 | x64 | [旧系统兼容版](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/DiscForge-1.2.4-Windows-7-8-x64.zip) · [使用风险](WINDOWS-LEGACY.md) |
 
-[全部发行文件](https://github.com/tcpqueue/DiscForge/releases/tag/v1.2.3) · [SHA-256 校验清单](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.3/SHA256SUMS.txt) · [组合测试记录](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.3/DiscForge-1.2.3-matrix.csv) · [源代码](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.3/DiscForge-1.2.3-source.zip)
+[全部发行文件](https://github.com/tcpqueue/DiscForge/releases/tag/v1.2.4) · [SHA-256 校验清单](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/SHA256SUMS.txt) · [组合测试记录](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/DiscForge-1.2.4-matrix.csv) · [源代码](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/DiscForge-1.2.4-source.zip)
 
 - **Windows** 解压后运行 `DiscForge.exe`。压缩包同时提供命令行工具 `discforge-cli.exe`。程序未签名，旧系统兼容版尚未在 Windows 7 / 8 实机验收。
 - **银河麒麟** 安装 DEB 后从应用菜单启动。免安装版解压到主目录后双击“映刻”即可运行。按首个 UDF 会话挂载需要安装版。

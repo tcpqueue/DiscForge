@@ -111,6 +111,7 @@ Windows 用户请在映刻中按 **Ctrl+O** 直接打开 ISO 或 UDF 镜像。�
 
 - **MB/s** 按光驱已确认接收的数据量和经过时间估算，1 MB 为 1,000,000 字节。读数经过平滑处理，光驱缓存可能造成短时波动。刚开始、写入时间很短或连续数秒没有数据时，可能看不到速度。
 - **X** 按目标盘的 1X 数据速率折算。CD、DVD 和蓝光采用各自的[有效数据速率基准](https://fossies.org/linux/libburn/cdrskin/cdrskin.c)。读数与设置中请求的倍速可能不同，也无法直接测量激光头速度。试写、擦除和校验不显示写入倍速。
+- 超过 90 秒没有进展时，窗口底部会提醒检查设备。光驱反复返回相同进度时提示会保留，进度恢复后自动消失。格式化或擦除仍可能在进行，请勿断电或强制退盘。
 - 任务栏显示当前阶段的速率与预计剩余时间。按 Esc 或点击取消可以请求停止。系统调用可能要等到超时才会返回。未进入写盘或维护阶段的任务，取消后若 15 秒仍无响应，可再次关闭窗口，在后台等待清理结束。
 - **实际写入中断有损坏盘片的风险。** 确认停止写入后，在记录块之间停止并请求同步。同步、提交目录和关闭会话等关键步骤不能强制中断。格式化或擦除时，设备提供进度才显示百分比。“停止等待”无法撤销已发送的硬件命令。请勿立即断电、退盘或重复操作。
 
@@ -159,9 +160,9 @@ discforge --help
 
 ## 构建和自检
 
-源码包含 Go 程序、IUP 绑定及原生源码、图标、测试和打包脚本，许可见 LICENSE 和 NOTICE。IUP-Go 基于 v0.32.0，调整了 Go 版本声明、Windows 日期控件编译条件、拖放绑定、CF_HDROP 映射、GTK 文件选择框、GTK 3.18 按钮样式、Windows 下拉框内边距、GTK 3.18 显示器信息接口及 DPI 消息处理。参见[补丁复现步骤](https://github.com/tcpqueue/DiscForge/blob/v1.2.3/patches/iup/README.md)。
+源码包含 Go 程序、IUP 绑定及原生源码、图标、测试和打包脚本，许可见 LICENSE 和 NOTICE。IUP-Go 基于 v0.32.0，调整了 Go 版本声明、Windows 日期控件编译条件、拖放绑定、CF_HDROP 映射、GTK 文件选择框、GTK 3.18 按钮样式、Windows 下拉框内边距、GTK 3.18 显示器信息接口及 DPI 消息处理。参见[补丁复现步骤](https://github.com/tcpqueue/DiscForge/blob/v1.2.4/patches/iup/README.md)。
 
-- [版本文件](https://github.com/tcpqueue/DiscForge/blob/v1.2.3/internal/buildinfo/VERSION)统一控制主程序、诊断、Windows 资源和 DEB。运行 `--version` 显示当前版本，`--help` 显示命令行用法。
+- [版本文件](https://github.com/tcpqueue/DiscForge/blob/v1.2.4/internal/buildinfo/VERSION)统一控制主程序、诊断、Windows 资源和 DEB。运行 `--version` 显示当前版本，`--help` 显示命令行用法。
 - Linux 需要 Go 1.26 或更高版本、GCC、pkg-config、GTK 3 开发包。运行 `make test` 测试整个项目，`make race vet` 检查竞态和静态问题。默认包含五种 mkudffs VAT 参考镜像。设置 `LARGE=1` 会增加超 4 GiB 的测试，请预留 12 GiB 空间。
 - `make linux` 构建当前 Linux 架构，`make deb` 构建对应安装包。交叉构建 Windows 需 x64 MinGW-w64，运行 `make windows`。运行 `make cli` 只构建无界面的命令行工具，`make checksums` 计算交付文件的 SHA-256。
 - `make acceptance` 单独生成验收程序。窗口自检使用 `dist/discforge-qa --smoke`，离线操作验收使用 `dist/discforge-qa --acceptance 新目录路径 -`。普通构建不包含这两个入口。
