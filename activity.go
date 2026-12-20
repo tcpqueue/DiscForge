@@ -14,16 +14,26 @@ import (
 	"github.com/gen2brain/iup-go/iup"
 )
 
-type progressState struct {
+// Only these fields indicate progress. A new rate sample by itself must
+// never postpone the stalled-drive warning.
+type progressValue struct {
 	stage             string
 	done, total, oneX int64
-	rate              app.Rate
+}
+
+type progressState struct {
+	progressValue
+	rate app.Rate
 }
 
 // Sample before coalescing UI updates, so a slow redraw cannot change the rate.
 func (p *progressState) update(now time.Time, stage string, done, total, oneX int64) {
+	next := progressValue{stage: stage, done: done, total: total, oneX: oneX}
+	if p.progressValue == next {
+		return
+	}
 	p.rate.Update(now, done, done == 0 || p.stage != stage || p.total != total || p.oneX != oneX)
-	p.stage, p.done, p.total, p.oneX = stage, done, total, oneX
+	p.progressValue = next
 }
 
 var (
@@ -166,8 +176,11 @@ func beginTask(status string) {
 	enable(cancelTask, true)
 	taskID++
 	taskStart = time.Now()
-	current = progressState{stage: status}
-	post(status)
+	current = progressState{}
+	current.update(taskStart, status, 0, 0, 0)
+	pendingProgress.Lock()
+	pendingProgress.state = current
+	pendingProgress.Unlock()
 	vol.Progress = reportProgress
 	notify(status)
 	footer.SetAttribute("TITLE", "")
@@ -214,9 +227,10 @@ func updateActivity() {
 	pendingProgress.Lock()
 	p := pendingProgress.state
 	pendingProgress.Unlock()
-	if current != p {
-		changedStage := current.stage != p.stage
-		current = p
+	changed := current.progressValue != p.progressValue
+	changedStage := current.stage != p.stage
+	current = p
+	if changed {
 		if changedStage {
 			notify(p.stage)
 			if empty() {

@@ -67,6 +67,36 @@ func Run(args []string, out, errOut io.Writer) (int, bool) {
 	}
 	return 0, true
 }
+
+// Sample before throttling terminal output, so intermediate reports count
+// toward the smoothed write speed even when they do not print a line.
+func progressReporter(w io.Writer, clock func() time.Time) func(string, int64, int64, int64) {
+	var last string
+	var stamp time.Time
+	var writeRate app.Rate
+	return func(name string, n, total, oneX int64) {
+		now := clock()
+		if oneX > 0 {
+			writeRate.Update(now, n, n == 0 || name != last)
+		}
+		if name == last && n != total && now.Sub(stamp) < time.Second {
+			return
+		}
+		last, stamp = name, now
+		if total <= 0 {
+			fmt.Fprintln(w, name)
+			return
+		}
+		var detail string
+		if oneX > 0 {
+			if rate, _ := writeRate.Estimate(now, n, total); rate > 0 {
+				detail = "    " + app.WriteSpeed(rate, oneX)
+			}
+		}
+		fmt.Fprintf(w, "%s  %d%%%s\n", name, n*100/total, detail)
+	}
+}
+
 func execute(ctx context.Context, args []string, out, errors io.Writer) error {
 	op := args[0]
 	f := flag.NewFlagSet(op, flag.ContinueOnError)
@@ -120,30 +150,7 @@ func execute(ctx context.Context, args []string, out, errors io.Writer) error {
 	}
 	a := f.Args()
 	usage := fmt.Errorf("参数不正确，请查看 --help")
-	var last string
-	var stamp time.Time
-	var writeRate app.Rate
-	report := func(name string, n, total, oneX int64) {
-		now := time.Now()
-		if oneX > 0 {
-			writeRate.Update(now, n, n == 0 || name != last)
-		}
-		if name == last && n != total && now.Sub(stamp) < time.Second {
-			return
-		}
-		last, stamp = name, now
-		if total > 0 {
-			var detail string
-			if oneX > 0 {
-				if rate, _ := writeRate.Estimate(now, n, total); rate > 0 {
-					detail = "    " + app.WriteSpeed(rate, oneX)
-				}
-			}
-			fmt.Fprintf(errors, "%s  %d%%%s\n", name, n*100/total, detail)
-		} else {
-			fmt.Fprintln(errors, name)
-		}
-	}
+	report := progressReporter(errors, time.Now)
 	progress := disc.Progress(func(name string, n, total int64) { report(name, n, total, 0) })
 	if op == "report" {
 		if len(a) != 2 {

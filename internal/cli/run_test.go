@@ -7,7 +7,47 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestWriteSpeedReporter(t *testing.T) {
+	var output bytes.Buffer
+	now := time.Unix(1700000000, 0)
+	report := progressReporter(&output, func() time.Time { return now })
+	const dvd = 1385000
+	const total = 24 * dvd
+	check := func(want string) {
+		t.Helper()
+		if got := output.String(); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		output.Reset()
+	}
+	report("写入", 0, total, dvd)
+	check("写入  0%\n")
+	now = now.Add(500 * time.Millisecond)
+	report("写入", 2*dvd, total, dvd)
+	check("")
+	now = now.Add(500 * time.Millisecond)
+	report("写入", 6*dvd, total, dvd)
+	// A 4X sample followed by 8X, with the first sample suppressed only in output.
+	check("写入  25%    7.48 MB/s  ·  5.40X\n")
+	now = now.Add(100 * time.Millisecond)
+	report("写入", total, total, dvd)
+	check("写入  100%\n")
+	report("同步缓存", 0, 0, 0)
+	report("回读校验", total/2, total, 0)
+	check("同步缓存\n回读校验  50%\n")
+	report("写入", 0, total, dvd)
+	now = now.Add(time.Second)
+	report("写入", 8*dvd, total, dvd)
+	check("写入  0%\n写入  33%    11.08 MB/s  ·  8.00X\n")
+	now = now.Add(time.Second)
+	report("写入", 0, total, dvd)
+	now = now.Add(time.Second)
+	report("写入", 16*dvd, total, dvd)
+	check("写入  0%\n写入  66%    22.16 MB/s  ·  16.00X\n")
+}
 
 func TestRockRidgePreservesMixedTree(t *testing.T) {
 	v := disc.New("ISO", "current")

@@ -6,6 +6,22 @@ import (
 	"time"
 )
 
+func TestRepeatedProgressSamples(t *testing.T) {
+	at := time.Unix(1700000000, 0)
+	for _, tc := range []struct{ done, total int64 }{{0, 0}, {0, 65536}, {100, 65536}} {
+		var p progressState
+		p.update(at, "正在格式化", 0, tc.total, 0)
+		p.update(at.Add(100*time.Millisecond), "正在格式化", tc.done, tc.total, 0)
+		before := p
+		for i := 1; i <= 95; i++ {
+			p.update(at.Add(time.Duration(i)*time.Second), "正在格式化", tc.done, tc.total, 0)
+		}
+		if p.rate != before.rate {
+			t.Errorf("repeated %d/%d polls changed the sample", tc.done, tc.total)
+		}
+	}
+}
+
 func TestWriteSpeedDisplay(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	fits := func(string) bool { return true }

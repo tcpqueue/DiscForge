@@ -15,6 +15,46 @@ import (
 	"github.com/gen2brain/iup-go/iup"
 )
 
+// Simulate an expired timer on a real footer, without sleeping or opening a drive.
+func checkStalledMaintenance(t *testing.T) {
+	t.Helper()
+	beginTask("准备维护")
+	defer endTask()
+	for _, tc := range []struct {
+		stage       string
+		done, total int64
+	}{
+		{"正在后台格式化 DVD+RW，请勿断电", 0, 0},
+		{"正在擦除，等待光驱就绪", 0, 0},
+		{"正在格式化", 0, 65536},
+		{"正在格式化", 1234, 65536},
+	} {
+		reportProgress(tc.stage, tc.done, tc.total)
+		updateActivity()
+		start := time.Now().Add(-92 * time.Second)
+		last = start
+		for i := 0; i < 2; i++ {
+			pendingProgress.Lock()
+			now := start.Add(time.Duration(91+i) * time.Second)
+			pendingProgress.state.update(now, tc.stage, tc.done, tc.total, 0)
+			if i == 1 {
+				// Even a fresh sampler with identical counters must preserve the warning.
+				pendingProgress.state.rate.Update(now, tc.done, true)
+			}
+			pendingProgress.Unlock()
+			updateActivity()
+			if !strings.Contains(footer.GetAttribute("TITLE"), "超过 90 秒") {
+				t.Errorf("missing stall warning on poll %d for %s %d/%d", i, tc.stage, tc.done, tc.total)
+			}
+		}
+		reportProgress(tc.stage, tc.done+1, 65536)
+		updateActivity()
+		if footer.GetAttribute("TITLE") != "" {
+			t.Error("stall warning persisted after progress")
+		}
+	}
+}
+
 // Run this only in a Windows desktop session. The test never opens a drive.
 func TestWindowDPI(t *testing.T) {
 	if os.Getenv("DF_DESKTOP_TEST") != "1" {
@@ -97,6 +137,7 @@ func TestWindowDPI(t *testing.T) {
 	if len(selectedNodes()) != 32 {
 		t.Fatal("select all")
 	}
+	checkStalledMaintenance(t)
 	gate := make(chan struct{})
 	finished := false
 	task("读取测试", func() error {

@@ -64,6 +64,20 @@ func checkActivity() error {
 		return fmt.Errorf("后台任务或界面响应测试失败，阶段 %d", step)
 	}
 	beginTask("取消测试")
+	reportProgress("正在格式化", 0, 65536)
+	updateActivity()
+	last = time.Now().Add(-91 * time.Second)
+	reportProgress("正在格式化", 0, 65536)
+	updateActivity()
+	if !strings.Contains(footer.GetAttribute("TITLE"), "超过 90 秒") {
+		return fmt.Errorf("格式化进度停滞时缺少提示")
+	}
+	reportProgress("正在格式化", 1, 65536)
+	updateActivity()
+	if footer.GetAttribute("TITLE") != "" {
+		return fmt.Errorf("进度恢复后仍有停滞提示")
+	}
+	fmt.Println("DF-STALL-WARNING OK")
 	stop := cancelTask.GetCallback("FLAT_ACTION")
 	if stop == 0 {
 		return fmt.Errorf("缺少取消按钮操作")
