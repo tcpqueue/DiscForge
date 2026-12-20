@@ -1,5 +1,12 @@
 # 映刻 DiscForge 验证范围
 
+## 1.2.1 专项回归
+
+- 用 `TestResaveMastered`、`TestResidualUDFAnchor` 检查另存后从第 0 扇区重开所见的目录。用 `TestAuditHistoryRejectsStaleFallback`、`TestAuditHistoryISOLimit` 和 `TestAuditBridgeUnknownTail` 检查历史轨道边界与不完整目录。
+- `TestAuditModeBeforeWrite` 模拟光驱忽略写入模式设置及写入后改变模式，检查首包传输与关闭会话的保护。此项不验证实体光驱固件。
+- 用 `TestAuditReplacedSourcePath`、`TestAuditSharedPathWindows` 和 `TestAuditPartialSector` 检查镜像被替换及长度异常。用 `TestAuditMountCancel`、`TestAuditMountBusyRetry` 检查取消挂载和卸载重试。
+- [组合测试记录](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.1/DiscForge-1.2.1-matrix.csv)分别列出 Windows 两套测试构建的模拟结果和麒麟三个虚拟机环境的内核读回结果。实盘验证单独标注。
+
 ## 1.2.0 验收方法
 
 运行 `make test`、`make vet`、`make race`。无图形环境也可以先运行 `go test -count=1 ./disc ./mmc ./internal/...`。默认读取仓库内压缩的参考样本，无需真实光驱。验收程序使用 `make acceptance` 独立构建。生产程序应拒绝 `--smoke` 与 `--acceptance`。
