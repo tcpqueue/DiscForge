@@ -147,14 +147,32 @@ func valid(a string) bool {
 	return !(len(q) == 4 && (q[:3] == "COM" || q[:3] == "LPT") && q[3] >= '0' && q[3] <= '9')
 }
 
+const maxJolietBytes = 206
+
+// ISO readers strip one version suffix from files. A literal suffix
+// needs a second one on the disc. Directories are never versioned.
+func escapeVersion(a string, dir bool) bool {
+	return !dir && strings.HasSuffix(a, ";1")
+}
+func jolietBytes(a string, dir bool) int {
+	n := len(wide(a))
+	if escapeVersion(a, dir) {
+		n += 4
+	}
+	return n
+}
+
 // Keep the original extension and reserve the collision suffix before truncating.
-func fitName(a, suffix string) string {
+func fitName(a, suffix string, dir bool) string {
 	ext := filepath.Ext(a)
 	if len(ext) > 40 || ext == a {
 		ext = ""
 	}
+	if ext == "" && len(a) > 2 && escapeVersion(a, dir) {
+		ext = ";1"
+	}
 	tail := suffix + ext
-	size, units := len(tail), len(wide(tail))
+	size, units := len(tail), jolietBytes(tail, dir)
 	var stem strings.Builder
 	for _, r := range strings.TrimSuffix(a, ext) {
 		size += utf8.RuneLen(r)
@@ -162,7 +180,7 @@ func fitName(a, suffix string) string {
 		if r > 0xffff {
 			units += 2
 		}
-		if size > 255 || units > 206 {
+		if size > 255 || units > maxJolietBytes {
 			break
 		}
 		stem.WriteRune(r)
@@ -170,18 +188,23 @@ func fitName(a, suffix string) string {
 	base := stem.String()
 	if suffix == "" && ext == "" {
 		base = strings.TrimRight(base, " .")
+		// Truncation itself may expose an embedded version suffix.
+		if escapeVersion(base, dir) && jolietBytes(base, dir) > maxJolietBytes {
+			return fitName(base, "", dir)
+		}
 	}
 	if base == "" || !valid(base+tail) {
 		base = "_"
 	}
 	return base + tail
 }
-func shorten(a string) string { return fitName(a, "") }
-func SafeName(parent *Node, a string) string {
+func shorten(a string) string                { return fitName(a, "", false) }
+func SafeName(parent *Node, a string) string { return safeName(parent, a, false) }
+func safeName(parent *Node, a string, dir bool) string {
 	need(valid(a), "不兼容 Windows 的名称："+a)
-	b := shorten(a)
+	b := fitName(a, "", dir)
 	for i := 2; parent.Find(b) != nil; i++ {
-		b = fitName(a, fmt.Sprintf(" (%d)", i))
+		b = fitName(a, fmt.Sprintf(" (%d)", i), dir)
 	}
 	return b
 }
@@ -208,7 +231,7 @@ func (n *Node) AddContext(ctx context.Context, path string) (out *Node, err erro
 		need(actual.Mode().IsRegular() && os.SameFile(fi, actual) && actual.Size() == fi.Size() && actual.ModTime().Equal(fi.ModTime()), "添加时源文件发生变化："+path)
 		fi = actual
 	}
-	k := &Node{sourceInfo: fi, Name: SafeName(n, fi.Name()), Time: fi.ModTime(), Dir: fi.IsDir(), Source: path, Size: int(fi.Size())}
+	k := &Node{sourceInfo: fi, Name: safeName(n, fi.Name(), fi.IsDir()), Time: fi.ModTime(), Dir: fi.IsDir(), Source: path, Size: int(fi.Size())}
 	if k.Dir {
 		k.Size = 0
 		ls, e := os.ReadDir(path)

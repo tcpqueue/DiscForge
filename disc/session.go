@@ -258,7 +258,7 @@ func (v *Volume) Writable() bool {
 	return v.RandomWritable() || v.MasteredSession() || !v.Mixed && !v.Partial && (v.v == nil || (!v.v.plain && !v.v.protected))
 }
 func (n *Node) Folder(a string) error {
-	if !valid(a) || n.Find(a) != nil || len(wide(a)) > 206 || len(a) > 255 {
+	if !valid(a) || n.Find(a) != nil || jolietBytes(a, true) > maxJolietBytes || len(a) > 255 {
 		return fmt.Errorf("名称无效、过长或已存在")
 	}
 	n.Kids = append(n.Kids, &Node{Dir: true, NewDir: true, Name: a, Time: time.Now()})
@@ -299,7 +299,7 @@ func (v *Volume) recoverNames(old []*Volume, preferRR bool) int {
 				continue
 			}
 			if preferRR || short.MatchString(n.Name) {
-				if a := names[key(n)]; a != "" && a != n.Name && len(wide(a)) <= 206 && len(a) <= 255 && (d.Find(a) == nil || d.Find(a) == n) {
+				if a := names[key(n)]; a != "" && a != n.Name && jolietBytes(a, false) <= maxJolietBytes && len(a) <= 255 && (d.Find(a) == nil || d.Find(a) == n) {
 					n.Name = a
 					count++
 				}
@@ -415,7 +415,7 @@ func (v *Volume) MergeOther(other *Volume) (err error) {
 			for seen[key] != nil {
 				s := fmt.Sprintf(" (%d)", i)
 				if valid(name) {
-					k.Name = fitName(name, s)
+					k.Name = fitName(name, s, k.Dir)
 				} else {
 					k.Name = name + s
 				}

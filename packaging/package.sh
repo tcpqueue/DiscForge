@@ -10,8 +10,8 @@ trap 'rm -rf -- "$root"' EXIT
 chmod 755 "$root"
 install -d "$root"/{DEBIAN,usr/bin,usr/share/{applications,pixmaps,doc/discforge}}
 install -m755 dist/discforge-"$arch" "$root/usr/bin/discforge"
-	install -d "$root/usr/lib/discforge"
-	GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -buildmode=pie -trimpath -ldflags="-s -w -X discforge/internal/buildinfo.Version=$version" -o "$root/usr/lib/discforge/udfmount" ./cmd/udfmount
+# Use the same libc/NSS-enabled helper built alongside the desktop binary.
+install -Dm755 "dist/udfmount-$arch" "$root/usr/lib/discforge/udfmount"
 install -m644 packaging/discforge.desktop "$root/usr/share/applications/"
 go run packaging/menuicons.go "$root/usr/share"
 install -m644 "$root/usr/share/icons/hicolor/256x256/apps/discforge.png" "$root/usr/share/pixmaps/discforge.png"

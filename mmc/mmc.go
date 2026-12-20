@@ -91,6 +91,13 @@ func (d *Drive) cmd(c, b []byte, out bool) error {
 	if d.closed || d.released {
 		return os.ErrClosed
 	}
+	// Read-only probes and diagnostics can stop between commands.
+	// Writable drives use explicit checkpoints for flush and recovery.
+	if !d.write {
+		if e := transfer.Err(d.Context); e != nil {
+			return e
+		}
+	}
 	return d.commandLocked(c, b, out)
 }
 func (d *Drive) commandLocked(c, b []byte, out bool) error {

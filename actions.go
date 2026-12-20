@@ -101,11 +101,15 @@ func manage() {
 			return e
 		}
 		defer d.Close()
+		d.Context = vol.Context
 		if result == "诊断当前盘片" {
 			report = diagnosis(d)
-			return nil
+			return d.ScanErr()
 		}
 		status, e = d.Probe()
+		if err := d.ScanErr(); err != nil {
+			return err
+		}
 		return e
 	}, func() {
 		if result == "诊断当前盘片" {

@@ -202,11 +202,11 @@ func TestAuditNames(t *testing.T) {
 }
 func TestAuditDraftLimits(t *testing.T) {
 	for _, name := range []string{strings.Repeat("a", 104), strings.Repeat("😀", 52)} {
-		if draftName(name) {
+		if draftName(name, false) {
 			t.Fatal(name)
 		}
 	}
-	if !draftName(strings.Repeat("a", 103)) {
+	if !draftName(strings.Repeat("a", 103), false) {
 		t.Fatal("valid name")
 	}
 	v := New("ISO", "depth")

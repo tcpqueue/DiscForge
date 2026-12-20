@@ -166,7 +166,7 @@ func compactDisc() {
 		if e := ensureSource(); e != nil {
 			return e
 		}
-		if e := storage.NewPath(name); e != nil {
+		if e := storage.NewOutput(name); e != nil {
 			return e
 		}
 		lease, e := storage.LeaseDir(storage.PreferredStage(preferences.Stage))

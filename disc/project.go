@@ -72,8 +72,8 @@ func (n *Node) copyPart(ctx context.Context, r io.ReaderAt, out io.Writer) error
 	}
 	return nil
 }
-func draftName(a string) bool {
-	return len(a) <= 255 && valid(a) && len(wide(a)) <= 206 && len(cs(a)) <= 255
+func draftName(a string, dir bool) bool {
+	return len(a) <= 255 && valid(a) && jolietBytes(a, dir) <= maxJolietBytes && len(cs(a)) <= 255
 }
 func (v *Volume) SaveProject(path string) (err error) {
 	defer caught(&err)
@@ -89,7 +89,7 @@ func (v *Volume) SaveProject(path string) (err error) {
 		check(transfer.Err(v.Context))
 		need(n.Size >= 0 && int64(n.Size) <= 1<<43, "草稿文件过大")
 		if n != v.Root {
-			need(draftName(n.Name), "草稿名称无效："+n.Name)
+			need(draftName(n.Name, n.Dir), "草稿名称无效："+n.Name)
 		}
 		size := n.Size
 		if n.Dir {
@@ -245,7 +245,7 @@ func LoadProject(ctx context.Context, path string, p Progress) (v *Volume, err e
 			n = v.Root
 			n.Time = k.Time
 		} else {
-			need(k.Parent >= 0 && k.Parent < i && nodes[k.Parent].Dir && draftName(k.Name), "草稿目录结构或名称无效")
+			need(k.Parent >= 0 && k.Parent < i && nodes[k.Parent].Dir && draftName(k.Name, k.Dir), "草稿目录结构或名称无效")
 			key := struct {
 				parent int
 				name   string

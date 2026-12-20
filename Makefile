@@ -18,7 +18,7 @@ cli:
 linux:
 	mkdir -p dist
 	CGO_ENABLED=1 go build -buildmode=pie -trimpath -tags '$(TAGS)' -ldflags '$(LDFLAGS)' -o dist/discforge-$(HOSTARCH) .
-	CGO_ENABLED=0 go build -buildmode=pie -trimpath -ldflags '$(LDFLAGS)' -o dist/udfmount-$(HOSTARCH) ./cmd/udfmount
+	CGO_ENABLED=1 go build -buildmode=pie -trimpath -ldflags '$(LDFLAGS)' -o dist/udfmount-$(HOSTARCH) ./cmd/udfmount
 resources:
 	WINCC='$(WINCC)' bash packaging/resources.sh
 windows: resources

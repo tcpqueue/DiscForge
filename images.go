@@ -108,10 +108,23 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 		return "", fmt.Errorf("仅支持普通 ISO 镜像原位追加")
 	}
 	st := r.info
-	if e := transfer.Err(v.Context); e != nil {
-		return "", e
+	check := func() error {
+		if e := transfer.Err(v.Context); e != nil {
+			return e
+		}
+		a, e := os.Lstat(p)
+		if e != nil {
+			return e
+		}
+		if a.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("不能通过符号链接原位追加，请直接打开原镜像或另存")
+		}
+		if !os.SameFile(st, a) || !a.Mode().IsRegular() || a.Size() != st.Size() || !a.ModTime().Equal(st.ModTime()) {
+			return fmt.Errorf("原镜像发生变化，操作停止")
+		}
+		return r.check()
 	}
-	if e := r.check(); e != nil {
+	if e := check(); e != nil {
 		return "", e
 	}
 	if e := v.CheckAppend(); e != nil {
@@ -146,22 +159,6 @@ func appendImage(v *disc.Volume, p string) (backup string, err error) {
 	f.Close()
 	if q.Format != v.Format || q.End <= v.End {
 		return "", fmt.Errorf("追加后的目录验证失败")
-	}
-	check := func() error {
-		if e := transfer.Err(v.Context); e != nil {
-			return e
-		}
-		if e := r.check(); e != nil {
-			return e
-		}
-		a, e := os.Lstat(p)
-		if e != nil {
-			return e
-		}
-		if !os.SameFile(st, a) || !a.Mode().IsRegular() || a.Size() != st.Size() || !a.ModTime().Equal(st.ModTime()) {
-			return fmt.Errorf("原镜像发生变化，操作停止")
-		}
-		return nil
 	}
 	if e = check(); e != nil {
 		return "", e

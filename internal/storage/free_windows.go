@@ -6,6 +6,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var kernel = syscall.NewLazyDLL("kernel32.dll")
@@ -32,17 +34,61 @@ func winPath(path string, dir bool) (*uint16, error) {
 	return syscall.UTF16PtrFromString(abs)
 }
 func checkPublish(dir string) error { return nil }
-func volumeID(dir string) (uint64, error) {
+
+// A volume serial can be zero or cloned. Resolve the open directory
+// instead, including mount points and links. SMB has no local volume GUID.
+func volumeID(dir string) (string, error) {
 	f, e := os.Open(dir)
 	if e != nil {
-		return 0, e
+		return "", e
 	}
 	defer f.Close()
-	var info syscall.ByHandleFileInformation
-	if e = syscall.GetFileInformationByHandle(syscall.Handle(f.Fd()), &info); e != nil {
-		return 0, e
+	const volumeNameGUID = 1
+	const fileNameOpened = 8
+	buf := make([]uint16, 512)
+	for _, flags := range []uint32{volumeNameGUID, fileNameOpened} {
+		for {
+			n, err := windows.GetFinalPathNameByHandle(windows.Handle(f.Fd()), &buf[0], uint32(len(buf)), flags)
+			if err != nil || n == 0 || n > 32768 {
+				break
+			}
+			if int(n) >= len(buf) {
+				buf = make([]uint16, n+1)
+				continue
+			}
+			if id := volumeKey(windows.UTF16ToString(buf[:n])); id != "" {
+				return id, nil
+			}
+			break
+		}
 	}
-	return uint64(info.VolumeSerialNumber), nil
+	// Some network redirectors and virtual filesystems cannot report
+	// either name. Only coalesce identical absolute directory paths.
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	return "path:" + abs, nil
+}
+
+func volumeKey(path string) string {
+	path = strings.ToLower(path)
+	const guid = `\\?\volume{`
+	if strings.HasPrefix(path, guid) {
+		id, _, ok := strings.Cut(path[len(guid):], `}\`)
+		if ok && len(id) == 36 {
+			return "guid:" + id
+		}
+	}
+	const unc = `\\?\unc\`
+	if strings.HasPrefix(path, unc) {
+		server, rest, _ := strings.Cut(path[len(unc):], `\`)
+		share, _, _ := strings.Cut(rest, `\`)
+		if server != "" && share != "" {
+			return "unc:" + server + `\` + share
+		}
+	}
+	return ""
 }
 
 func available(dir string) (uint64, error) {

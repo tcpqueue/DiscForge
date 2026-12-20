@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 )
 
@@ -23,10 +24,10 @@ func available(dir string) (uint64, error) {
 	}
 	return uint64(s.Bavail) * uint64(unit), nil
 }
-func volumeID(dir string) (uint64, error) {
+func volumeID(dir string) (string, error) {
 	var s syscall.Stat_t
 	e := syscall.Stat(dir, &s)
-	return uint64(s.Dev), e
+	return strconv.FormatUint(uint64(s.Dev), 10), e
 }
 
 // Probe both exclusive installation mechanisms before reading a large

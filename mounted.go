@@ -32,12 +32,17 @@ func importMounted(p string) {
 		if e != nil {
 			return e
 		}
+		d.Context = vol.Context
 		defer func() {
+			d.Context = nil
 			if err != nil {
 				d.Close()
 			}
 		}()
 		m, e = d.Probe()
+		if err := d.ScanErr(); err != nil {
+			return err
+		}
 		if e != nil {
 			return e
 		}
@@ -70,7 +75,7 @@ func importMounted(p string) {
 		} else {
 			q = src
 		}
-		return nil
+		return d.ScanErr()
 	}, func() {
 		dirty := dirtyProject()
 		if dev == p {

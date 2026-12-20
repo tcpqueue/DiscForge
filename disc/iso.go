@@ -26,8 +26,8 @@ type tree struct {
 
 func (t *tree) name(n *Node) []byte {
 	if t.j {
-		if !n.Dir && strings.HasSuffix(n.Name, ";1") {
-			need(len(wide(n.Name)) <= 202, "带版本后缀的 Joliet 文件名过长")
+		if escapeVersion(n.Name, n.Dir) {
+			need(jolietBytes(n.Name, n.Dir) <= maxJolietBytes, "带版本后缀的 Joliet 文件名过长")
 			return wide(n.Name + ";1")
 		}
 		return wide(n.Name)

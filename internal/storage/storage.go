@@ -23,16 +23,22 @@ func CheckPair(a string, sizeA int64, b string, sizeB int64) error {
 	if e != nil {
 		return e
 	}
+	return checkPair(a, sizeA, b, sizeB, first, second, Check)
+}
+
+// Even a shared filesystem can enforce different quotas per directory.
+// Check the second destination independently of the combined budget.
+func checkPair(a string, sizeA int64, b string, sizeB int64, first, second string, check func(string, int64) error) error {
 	if sizeA < 0 || sizeB < 0 {
 		return fmt.Errorf("所需空间超出范围")
 	}
-	if first == second {
-		return Check(a, sizeA+sizeB)
+	if first != "" && first == second {
+		sizeA += sizeB
 	}
-	if e := Check(a, sizeA); e != nil {
+	if e := check(a, sizeA); e != nil {
 		return e
 	}
-	return Check(b, sizeB)
+	return check(b, sizeB)
 }
 
 // NewPath is advisory only. Actual output files always use O_EXCL.

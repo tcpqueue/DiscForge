@@ -62,7 +62,7 @@ func releaseForDevice(p string) error {
 // Only an explicit unmount action may operate on another program's mount.
 func releaseLocked(p string) error {
 	if pendingMounts[p] != nil {
-		return fmt.Errorf("光驱正在等待挂载授权，请先取消挂载")
+		return fmt.Errorf("光驱正在等待挂载授权或挂载助手退出，请稍后重试")
 	}
 	if err := closeSession(p); err != nil {
 		return err
@@ -87,7 +87,10 @@ func mount(p string, unmount bool) (string, error) {
 }
 func mountLocked(p string, unmount bool) (string, error) {
 	if pendingMounts[p] != nil {
-		return "", fmt.Errorf("光驱正在等待挂载授权")
+		return "", fmt.Errorf("光驱正在等待挂载授权或挂载助手退出，请稍后重试")
+	}
+	if m := sessions[p]; !unmount && m != nil && m.awaiting {
+		return "", fmt.Errorf("上次卸载尚未确认，请先重试卸载")
 	}
 	if unmount && sessions[p] != nil {
 		return "已卸载", closeSession(p)
@@ -126,11 +129,12 @@ func mountLocked(p string, unmount bool) (string, error) {
 }
 
 type sessionMount struct {
-	in    io.WriteCloser
-	ref   mountRef
-	reply chan string
-	done  chan struct{}
-	err   error
+	in       io.WriteCloser
+	ref      mountRef
+	reply    chan string
+	awaiting bool // guarded by mountMu, survives a timed-out unmount
+	done     chan struct{}
+	err      error
 }
 
 var sessions = map[string]*sessionMount{}
@@ -142,10 +146,15 @@ func sessionUDF(ctx context.Context, p string) (string, error) {
 	if !strings.HasPrefix(p, "/dev/sr") {
 		return "", fmt.Errorf("无效光驱")
 	}
+	cmd := exec.Command("/usr/bin/pkexec", "--disable-internal-agent", "/usr/lib/discforge/udfmount", strings.TrimPrefix(p, "/dev/sr"))
+	return sessionWithCommand(ctx, p, cmd)
+}
+
+func sessionWithCommand(ctx context.Context, p string, cmd *exec.Cmd) (string, error) {
 	mountMu.Lock()
 	if pendingMounts[p] != nil {
 		mountMu.Unlock()
-		return "", fmt.Errorf("正在等待该光驱的授权")
+		return "", fmt.Errorf("正在等待该光驱的授权或挂载助手退出")
 	}
 	if m := sessions[p]; m != nil {
 		select {
@@ -153,6 +162,10 @@ func sessionUDF(ctx context.Context, p string) (string, error) {
 			delete(sessions, p)
 			m.in.Close()
 		default:
+			if m.awaiting {
+				mountMu.Unlock()
+				return "", fmt.Errorf("上次卸载尚未确认，请先重试卸载")
+			}
 			if currentMount(p, true) == m.ref {
 				mountMu.Unlock()
 				return m.ref.path, nil
@@ -170,32 +183,56 @@ func sessionUDF(ctx context.Context, p string) (string, error) {
 	startup, cancel := context.WithCancel(ctx)
 	pendingMounts[p] = cancel
 	mountMu.Unlock()
-	defer func() { mountMu.Lock(); delete(pendingMounts, p); mountMu.Unlock(); cancel() }()
-	if e := startup.Err(); e != nil {
-		return "", e
-	}
-	cmd := exec.Command("/usr/bin/pkexec", "--disable-internal-agent", "/usr/lib/discforge/udfmount", strings.TrimPrefix(p, "/dev/sr"))
 	m, e := startSession(startup, cmd)
-	if e != nil {
-		return "", e
-	}
 	mountMu.Lock()
 	defer mountMu.Unlock()
-	if e = startup.Err(); e != nil {
-		m.in.Close()
+	defer cancel()
+	if e == nil {
+		e = startup.Err()
+	}
+	if e == nil {
+		ref := currentMount(p, true)
+		if ref.path != m.ref.path || !strings.HasPrefix(ref.path, "/run/discforge-udf-") || filepath.Base(ref.path) != "disc" || filepath.Dir(filepath.Dir(ref.path)) != "/run" {
+			e = fmt.Errorf("未确认私有挂载路径，请检查挂载助手版本")
+		} else {
+			m.ref = ref
+		}
+	}
+	if e != nil {
+		if m == nil {
+			delete(pendingMounts, p)
+		} else {
+			// A privileged child can outlive cancellation or reject our
+			// signal. Keep this drive reserved until Wait has completed.
+			m.in.Close()
+			go func() {
+				<-m.done
+				mountMu.Lock()
+				delete(pendingMounts, p)
+				mountMu.Unlock()
+			}()
+		}
 		return "", e
 	}
-	ref := currentMount(p, true)
-	if ref.path != m.ref.path || !strings.HasPrefix(ref.path, "/run/discforge-udf-") || filepath.Base(ref.path) != "disc" || filepath.Dir(filepath.Dir(ref.path)) != "/run" {
-		m.in.Close()
-		return "", fmt.Errorf("未确认私有挂载路径，请检查挂载助手版本")
-	}
-	m.ref = ref
+	delete(pendingMounts, p)
 	sessions[p] = m
-	return ref.path, nil
+	go func() {
+		<-m.done
+		mountMu.Lock()
+		if sessions[p] == m {
+			delete(sessions, p)
+		}
+		mountMu.Unlock()
+	}()
+	return m.ref.path, nil
 }
 
+// On startup cancellation the caller receives the live child as well as
+// the error so it can guard the device until the process is reaped.
 func startSession(ctx context.Context, cmd *exec.Cmd) (*sessionMount, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
 	in, e := cmd.StdinPipe()
 	if e != nil {
 		return nil, e
@@ -213,10 +250,23 @@ func startSession(ctx context.Context, cmd *exec.Cmd) (*sessionMount, error) {
 		return nil, e
 	}
 	m := &sessionMount{in: in, done: make(chan struct{}), reply: make(chan string, 1)}
+	ready := make(chan string, 1)
 	go func() {
 		scanner := bufio.NewScanner(out)
+		if scanner.Scan() {
+			ready <- scanner.Text()
+		}
 		for scanner.Scan() {
-			m.reply <- scanner.Text()
+			// Only one request can be outstanding. Stray extra lines
+			// must never prevent draining stdout and reaping the child.
+			select {
+			case m.reply <- scanner.Text():
+			default:
+			}
+		}
+		if scanner.Err() != nil {
+			in.Close()
+			out.Close()
 		}
 		m.err = cmd.Wait()
 		if m.err != nil {
@@ -229,47 +279,76 @@ func startSession(ctx context.Context, cmd *exec.Cmd) (*sessionMount, error) {
 		// Closing stdin also releases a privileged child we cannot signal.
 		in.Close()
 		_ = cmd.Process.Signal(os.Interrupt)
-		return nil, ctx.Err()
+		return m, ctx.Err()
 	case <-m.done:
 		in.Close()
 		if m.err != nil {
 			return nil, m.err
 		}
 		return nil, fmt.Errorf("未取得授权或挂载失败，请检查 polkit 认证代理")
-	case path := <-m.reply:
+	case path := <-ready:
 		m.ref.path = path
 		return m, nil
 	}
 }
 func closeSession(p string) error {
+	return closeSessionWithin(p, 5*time.Second)
+}
+
+// Called under mountMu. The installed helper accepts a single command and
+// returns exactly one failure line or exits on success. Never pipeline
+// commands, including after a timeout, so older helpers also stay in sync.
+func closeSessionWithin(p string, timeout time.Duration) error {
 	m := sessions[p]
 	if m == nil {
 		return nil
 	}
-	select {
-	case <-m.done:
-	default:
-		if _, e := io.WriteString(m.in, "unmount\n"); e != nil {
-			return fmt.Errorf("无法通知挂载助手：%w", e)
-		}
-	}
-	select {
-	case msg := <-m.reply:
-		if msg == "busy" {
-			return fmt.Errorf("挂载目录仍被占用，请关闭文件管理器及使用光盘的程序，再重试卸载")
-		}
-		return fmt.Errorf("无法卸载光盘，已停止操作")
-	case <-time.After(5 * time.Second):
-		return fmt.Errorf("卸载尚未完成，请稍后重试")
-	case <-m.done:
+	finish := func() error {
 		delete(sessions, p)
 		m.in.Close()
-		if m.err != nil {
-			return m.err
-		}
-		if currentMount(p, true) == m.ref {
+		if currentMount(p, true).path != "" {
 			return fmt.Errorf("光盘仍处于挂载状态")
 		}
-		return nil
+		return m.err
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	retrying := m.awaiting
+	for {
+		select {
+		case <-m.done:
+			return finish()
+		default:
+		}
+		if !m.awaiting {
+			if _, e := io.WriteString(m.in, "unmount\n"); e != nil {
+				// The pipe may close just before cmd.Wait finishes.
+				select {
+				case <-m.done:
+					return finish()
+				case <-time.After(300 * time.Millisecond):
+					return fmt.Errorf("无法通知挂载助手：%w", e)
+				}
+			}
+			m.awaiting = true
+		}
+		select {
+		case <-m.done:
+			return finish()
+		case <-timer.C:
+			return fmt.Errorf("卸载尚未完成，请稍后重试")
+		case msg := <-m.reply:
+			m.awaiting = false
+			if retrying {
+				// This belongs to the previous, timed-out request. Only
+				// now can the current request be issued.
+				retrying = false
+				continue
+			}
+			if msg == "busy" {
+				return fmt.Errorf("挂载目录仍被占用，请关闭文件管理器及使用光盘的程序，再重试卸载")
+			}
+			return fmt.Errorf("无法卸载光盘，已停止操作")
+		}
 	}
 }

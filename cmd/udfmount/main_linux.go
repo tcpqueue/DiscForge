@@ -23,6 +23,8 @@ func caller(raw string) (uint32, uint32, error) {
 	if e != nil || uid >= 1<<32-1 || strconv.FormatUint(uid, 10) != raw {
 		return 0, 0, fmt.Errorf("缺少有效的授权用户编号")
 	}
+	// The packaged helper uses libc/NSS. Pipe ownership is not proof
+	// of a caller's primary group (e.g. a passed or inherited descriptor).
 	u, e := user.LookupId(raw)
 	if e != nil {
 		return 0, 0, e
@@ -75,6 +77,15 @@ func run() (err error) {
 		return fmt.Errorf("无效设备编号")
 	}
 	dev := fmt.Sprintf("/dev/sr%d", n)
+	// Authorization may have completed after the desktop cancelled.
+	// Do not start an optical probe if the controller is already gone.
+	poll := []unix.PollFd{{Fd: int32(os.Stdin.Fd()), Events: unix.POLLIN}}
+	if _, e = unix.Poll(poll, 0); e != nil {
+		return e
+	}
+	if poll[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
+		return context.Canceled
+	}
 	d, e := mmc.OpenQuiet(dev)
 	if e != nil {
 		return e

@@ -22,13 +22,12 @@ func OpenHistory(r io.ReaderAt, starts []int, end int) (*Volume, error) {
 			return nil, e
 		}
 		if i == last && iso {
-			v, e := OpenISOAt(r, start, end)
-			if e == nil || !udf {
-				if e != nil {
-					return nil, e
-				}
-				return v, nil
+			if udf {
+				// The selected bridge has two views of one track. Apply the
+				// same UDF preference and partial fallback as normal browsing.
+				return cache.readSessions(r, starts[last:], end, nil)
 			}
+			return OpenISOAt(r, start, end)
 		}
 		if udf {
 			v, e := OpenUDFAt(r, starts[i], end)

@@ -33,7 +33,7 @@ func (d *Node) StageContext(ctx context.Context, paths []string) (err error) {
 		original := filepath.Base(n.Source)
 		old := dst.Find(n.Name)
 		if old != nil && original != n.Name {
-			n.Name = SafeName(dst, original)
+			n.Name = safeName(dst, original, n.Dir)
 			old = nil
 		}
 		if old != nil {
@@ -126,7 +126,7 @@ func (v *Volume) WithPending(project *Volume) (merged *Volume, renamed int, err 
 					merge(prev, n)
 					continue
 				}
-				n.Name = SafeName(dst, n.Name)
+				n.Name = safeName(dst, n.Name, n.Dir)
 				renamed++
 			}
 			dst.Kids = append(dst.Kids, n)
