@@ -1,5 +1,13 @@
 # 映刻 DiscForge 验证范围
 
+## 1.2.2 专项回归
+
+- 用 `TestSessionDelayedReply`、`TestSessionBrokenPipe` 和 `TestSessionDrainOnExit` 检查卸载超时、管道断开和进程回收。`TestCancelledSessionStillOwnsDevice` 模拟授权进程延迟退出，验证取消后到退出前不能独占设备。
+- 在隔离的麒麟虚拟机中，用系统 NSS 能查询且不在 `/etc/passwd` 中的非登录测试账户验证挂载用户、主组、目录权限和卸载。此测试不覆盖具体的 AD 或 LDAP 域部署。
+- `TestJolietLiteralSuffixLimits` 和 `TestJolietLiteralDirectoryAndDraft` 检查文件名长度和草稿往返。`TestBridgeHistoryPrefersUDF` 核对桥接盘历史目录和 UDF 损坏后的只读回退。
+- 用 `TestPairQuotas` 模拟不同配额，在 Windows 上用 `TestWindowsVolumeKey` 检查本地卷标识及共享路径解析。未在实际 SMB 服务器或克隆卷上验证。`TestReadCommandsCancelBetweenProbes` 检查只读命令之间取消，`TestAppendRefusesLinkBeforeStaging` 检查原位追加前拒绝符号链接。
+- [1.2.2 组合测试记录](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.2/DiscForge-1.2.2-matrix.csv)列出两套 Windows 测试构建和三套麒麟虚拟机的结果。实盘验证另列。
+
 ## 1.2.1 专项回归
 
 - 用 `TestResaveMastered`、`TestResidualUDFAnchor` 检查另存后从第 0 扇区重开所见的目录。用 `TestAuditHistoryRejectsStaleFallback`、`TestAuditHistoryISOLimit` 和 `TestAuditBridgeUnknownTail` 检查历史轨道边界与不完整目录。
