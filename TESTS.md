@@ -1,5 +1,12 @@
 # 映刻 DiscForge 验证范围
 
+## 1.2.3 专项回归
+
+- `TestControllerPoll` 检查信号中断重试和挂载前管道断开。`TestControllerEOFWhileScanning` 让控制管道在模拟扇区读取中关闭，检查延迟返回的有效 UDF 标识不会触发后续操作。
+- `TestControllerInput` 和 `TestControllerBusyRetry` 覆盖探测期无效输入、提前卸载、挂载后卸载重试与断开。虚拟机使用只读测试镜像，不代表实体坏盘的响应速度。
+- `TestWindowsFallbackVolumeCase` 直接测试无法取得卷标识时的路径比较和空间合计。未使用真实的第三方重定向器。
+- [1.2.3 组合测试记录](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.3/DiscForge-1.2.3-matrix.csv)列出两个 Windows 测试构建与三套麒麟虚拟机的模拟和读回结果。
+
 ## 1.2.2 专项回归
 
 - 用 `TestSessionDelayedReply`、`TestSessionBrokenPipe` 和 `TestSessionDrainOnExit` 检查卸载超时、管道断开和进程回收。`TestCancelledSessionStillOwnsDevice` 模拟授权进程延迟退出，验证取消后到退出前不能独占设备。
