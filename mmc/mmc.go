@@ -42,7 +42,10 @@ type Drive struct {
 	write                    bool
 	// Optional byte counters. The string callback remains available to CLI clients.
 	Progress func(stage string, done, total int64)
-	mock     func([]byte, []byte, bool) error
+	// WriteProgress replaces Progress only during data writes. oneX is
+	// the target medium's user bytes/s at 1X, independent of speed settings.
+	WriteProgress func(stage string, done, total, oneX int64)
+	mock          func([]byte, []byte, bool) error
 }
 
 func (d *Drive) Close() error {
@@ -463,12 +466,14 @@ func (d *Drive) closeTrack(n int, final bool) error {
 	}
 	return d.cmd(cmd, nil, false)
 }
-func (d *Drive) transfer(stage string, blocks, total int, last *transfer.Sampler, status func(string)) {
+func (d *Drive) transfer(stage string, blocks, total int, last *transfer.Sampler, status func(string), oneX int64) {
 	n, size := int64(blocks)*B, int64(total)*B
 	if !last.Due(n, size) {
 		return
 	}
-	if d.Progress != nil {
+	if oneX > 0 && d.WriteProgress != nil {
+		d.WriteProgress(stage, n, size, oneX)
+	} else if d.Progress != nil {
 		d.Progress(stage, n, size)
 	} else if status != nil && total > 0 {
 		status(fmt.Sprintf("%s  %d%%", stage, n*100/size))
@@ -553,7 +558,9 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 	b := make([]byte, B*blocks)
 	last := transfer.Sampler{}
 	stage := "正在写入光盘"
+	oneX := s.writeUnit()
 	if trial != nil {
+		oneX = 0
 		stage = "正在试写（Test Write）"
 		q, err := d.page(5)
 		if err != nil {
@@ -565,7 +572,7 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 	} else if e = d.confirmWriteMode(s, final); e != nil {
 		return fmt.Errorf("未传送数据：%w", e)
 	}
-	d.transfer(stage, 0, count, &last, progress)
+	d.transfer(stage, 0, count, &last, progress, oneX)
 	for n := 0; n < count; n += blocks {
 		if e = d.checkpoint(n > 0); e != nil {
 			return e
@@ -577,7 +584,7 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 		if e = d.writeBlocks(s.Next+n, b); e != nil {
 			return fmt.Errorf("写入扇区 %d 失败，可能已部分写入：%w", s.Next+n, e)
 		}
-		d.transfer(stage, n+blocks, count, &last, progress)
+		d.transfer(stage, n+blocks, count, &last, progress, oneX)
 	}
 	if e = d.enter(transfer.Finalizing); e != nil {
 		if flushErr := d.flush(); flushErr != nil {
@@ -615,7 +622,7 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 		return fmt.Errorf("写入已结束，未回读校验：%w", e)
 	}
 	last = transfer.Sampler{}
-	d.transfer("正在回读校验光盘", 0, count, &last, progress)
+	d.transfer("正在回读校验光盘", 0, count, &last, progress, 0)
 	if _, e = f.Seek(0, 0); e != nil {
 		return e
 	}
@@ -640,7 +647,7 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 				verified = append([]byte(nil), got[(16-n)*B:(19-n)*B]...)
 			}
 		}
-		d.transfer("正在回读校验光盘", n+blocks, count, &last, progress)
+		d.transfer("正在回读校验光盘", n+blocks, count, &last, progress, 0)
 	}
 	if s.Random() && s.Next > 0 {
 		if e = d.enter(transfer.Finalizing); e != nil {

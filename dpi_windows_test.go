@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -98,7 +99,13 @@ func TestWindowDPI(t *testing.T) {
 	}
 	gate := make(chan struct{})
 	finished := false
-	task("读取测试", func() error { reportProgress("写入测试", 32, 64); <-gate; return nil }, func() { finished = true })
+	task("读取测试", func() error {
+		reportWriteProgress("正在写入光盘", 0, 5000000000, 1385000)
+		time.Sleep(400 * time.Millisecond)
+		reportWriteProgress("正在写入光盘", 7800000, 5000000000, 1385000)
+		<-gate
+		return nil
+	}, func() { finished = true })
 	skipped := true
 	task("冲突操作", func() error { return nil }, func() { skipped = false })
 	iup.Flush()
@@ -108,7 +115,27 @@ func TestWindowDPI(t *testing.T) {
 		close(gate)
 		t.Fatalf("busy UI did not scroll or edits remained enabled: offset %d", offset)
 	}
+	until := time.Now().Add(5 * time.Second)
+	for current.done != 7800000 && time.Now().Before(until) {
+		updateActivity()
+		iup.LoopStep()
+		time.Sleep(time.Millisecond)
+	}
+	updateActivity()
+	iup.Flush()
+	if current.oneX != 1385000 {
+		close(gate)
+		t.Fatal("missing DVD progress")
+	}
+	iup.DrawBegin(activity)
+	width, _ := iup.DrawGetSize(activity)
+	detail := current.fittingDetail(activity, width, "")
+	iup.DrawEnd(activity)
 	close(gate)
+	if !strings.Contains(detail, "MB/s") || !strings.Contains(detail, "X") {
+		t.Fatalf("write speed missing at width %d: %q", width, detail)
+	}
+	t.Log("write speed fits", width, detail)
 	deadline := time.Now().Add(3 * time.Second)
 	for !finished && time.Now().Before(deadline) {
 		dispatchJobs()

@@ -21,8 +21,12 @@ func checkActivity() error {
 	defer close(release)
 	complete := false
 	task("读取测试", func() error {
-		for i := 0; i < 10000; i++ {
-			reportProgress("写入测试", int64(i), 10000)
+		reportWriteProgress("写入测试", 0, 10000*2048, 1385000)
+		for i := 1; i < 10000; i++ {
+			if i == 9999 {
+				time.Sleep(400 * time.Millisecond)
+			}
+			reportWriteProgress("写入测试", int64(i)*2048, 10000*2048, 1385000)
 		}
 		<-release
 		reportProgress("校验测试", 1, 2)
@@ -36,7 +40,15 @@ func checkActivity() error {
 		if !busy {
 			continue
 		}
-		if step == 0 && current.stage == "写入测试" && current.done == 9999 || step == 1 && current.stage == "校验测试" && current.done == 1 {
+		if step == 0 && current.stage == "写入测试" && current.done == 9999*2048 || step == 1 && current.stage == "校验测试" && current.done == 1 {
+			if step == 0 {
+				speed, _ := current.rate.Estimate(time.Now(), current.done, current.total)
+				if speed <= 0 || current.oneX != 1385000 {
+					return fmt.Errorf("写入速度未更新")
+				}
+			} else if current.oneX != 0 {
+				return fmt.Errorf("校验阶段残留写入倍速")
+			}
 			if (win.GetInt("VISIBLE") != 0 && activity.GetInt("VISIBLE") == 0) || files.GetInt("ACTIVE") == 0 || label.GetInt("ACTIVE") != 0 || drive.GetInt("ACTIVE") != 0 || format.GetInt("ACTIVE") != 0 {
 				return fmt.Errorf("任务控件状态异常 window=%s progress=%s list=%s panel=%s label=%s", win.GetAttribute("VISIBLE"), activity.GetAttribute("VISIBLE"), files.GetAttribute("ACTIVE"), bottomPanel.GetAttribute("ACTIVE"), label.GetAttribute("ACTIVE"))
 			}

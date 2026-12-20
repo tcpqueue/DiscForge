@@ -63,6 +63,7 @@ func TestTrialNeverFallsBack(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			d.WriteProgress = func(string, int64, int64, int64) { t.Fatal("test write reported as recording") }
 			e = d.TrialRecording(r, 0, nil)
 			want := mode == "supported" && s.TrialProfile()
 			if trial || (e == nil) != want || (writes > 0) != want || (selects > 0 && selects != 2) {

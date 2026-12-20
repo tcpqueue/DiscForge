@@ -15,6 +15,7 @@ type WriteOptions struct {
 	Speed                                    int
 	CheckSource                              func() error
 	Progress                                 disc.Progress
+	WriteProgress                            func(stage string, done, total, oneX int64)
 }
 
 func (c Controller) Present(path string) bool {
@@ -139,6 +140,7 @@ func (c Controller) Record(job *Task, v *disc.Volume, opt WriteOptions) error {
 	}
 	defer d.Close()
 	d.Context, d.Progress, d.OnPhase = ctx, opt.Progress, job.Enter
+	d.WriteProgress = opt.WriteProgress
 	if opt.Trial {
 		return d.TrialRecording(r, opt.Speed, opt.Progress.Stage)
 	}

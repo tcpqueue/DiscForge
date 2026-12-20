@@ -20,6 +20,21 @@ func (s Status) Random() bool {
 	}
 	return false
 }
+
+// writeUnit is one optical speed multiple in user bytes per second.
+// Data CDs carry 75 2048-byte sectors/s, excluding raw sector overhead.
+func (s Status) writeUnit() int64 {
+	switch {
+	case s.CD():
+		return 75 * B
+	case s.BluRay():
+		return 4495625
+	case s.minus() || s.plus() || s.Random():
+		return 1385000
+	}
+	return 0
+}
+
 func (s Status) sequential() bool { return s.CD() || s.minus() || s.plus() || s.Profile == 0x41 }
 func (s Status) block() int {
 	if s.CD() {
@@ -304,7 +319,7 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 	if e = d.enter(transfer.Writing); e != nil {
 		return e
 	}
-	d.transfer("正在清空光盘", 0, s.Total, &last, progress)
+	d.transfer("正在清空光盘", 0, s.Total, &last, progress, 0)
 	// Preserve the first packet until the rest of the medium is durable.
 	step := 32
 	if d.maxTransfer != 0 && d.maxTransfer < 32*B {
@@ -342,7 +357,7 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 			} else if start < 32 {
 				done = s.Total - 32 + i - start
 			}
-			d.transfer("正在清空光盘", done, s.Total, &last, progress)
+			d.transfer("正在清空光盘", done, s.Total, &last, progress, 0)
 		}
 		return nil
 	}

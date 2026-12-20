@@ -1,15 +1,25 @@
 package app
 
 import (
+	"fmt"
 	"math"
 	"time"
 )
 
-// Rate is updated by the UI thread. Each phase has independent throughput.
+// Rate samples successive byte counters in a single phase.
+// Update on the worker and copy the value when publishing a UI snapshot.
 type Rate struct {
 	at     time.Time
 	sample int64
 	speed  float64
+}
+
+// WriteSpeed reports the measured payload rate in decimal MB/s and optical multiples.
+func WriteSpeed(bytesPerSecond, oneX int64) string {
+	if bytesPerSecond <= 0 || oneX <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%.2f MB/s  ·  %.2fX", float64(bytesPerSecond)/1e6, float64(bytesPerSecond)/float64(oneX))
 }
 
 func (r *Rate) Update(now time.Time, done int64, reset bool) {

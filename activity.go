@@ -15,13 +15,19 @@ import (
 )
 
 type progressState struct {
-	stage       string
-	done, total int64
+	stage             string
+	done, total, oneX int64
+	rate              app.Rate
+}
+
+// Sample before coalescing UI updates, so a slow redraw cannot change the rate.
+func (p *progressState) update(now time.Time, stage string, done, total, oneX int64) {
+	p.rate.Update(now, done, done == 0 || p.stage != stage || p.total != total || p.oneX != oneX)
+	p.stage, p.done, p.total, p.oneX = stage, done, total, oneX
 }
 
 var (
 	activity, sidePanel, moreButton, taskRow, cancelTask H
-	currentRate                                          app.Rate
 	running                                              *app.Task
 	closing, hiddenWait                                  bool
 	stopRequested                                        time.Time
@@ -37,8 +43,12 @@ var (
 // Only the worker publishes counters. Redraw on the UI thread at most
 // once per timer tick, even when the worker writes thousands of blocks.
 func reportProgress(stage string, done, total int64) {
+	reportWriteProgress(stage, done, total, 0)
+}
+
+func reportWriteProgress(stage string, done, total, oneX int64) {
 	pendingProgress.Lock()
-	pendingProgress.state = progressState{stage, done, total}
+	pendingProgress.state.update(time.Now(), stage, done, total, oneX)
 	pendingProgress.Unlock()
 }
 
@@ -79,6 +89,7 @@ func bindWrite(d *mmc.Drive) {
 	d.Context = running.Context()
 	d.OnPhase = running.Enter
 	d.Progress = reportProgress
+	d.WriteProgress = reportWriteProgress
 }
 func requestStop(closeAfter bool) {
 	if running == nil {
@@ -151,7 +162,6 @@ func beginTask(status string) {
 	if d, ok := reader.(*mmc.Drive); ok {
 		d.Context = vol.Context
 	}
-	currentRate = app.Rate{}
 	cancelTask.SetAttribute("TITLE", "取消")
 	enable(cancelTask, true)
 	taskID++
@@ -206,7 +216,6 @@ func updateActivity() {
 	pendingProgress.Unlock()
 	if current != p {
 		changedStage := current.stage != p.stage
-		currentRate.Update(time.Now(), p.done, changedStage || current.total != p.total)
 		current = p
 		if changedStage {
 			notify(p.stage)
@@ -242,6 +251,50 @@ func updateActivity() {
 	iup.Update(activity)
 }
 
+func (p progressState) detail(now time.Time, elapsed string, fits func(string) bool) string {
+	n := p.done
+	if n > p.total {
+		n = p.total
+	}
+	pct := fmt.Sprintf("%d%%", n*100/p.total)
+	if p.total == 65536 && (strings.Contains(p.stage, "格式化") || strings.Contains(p.stage, "擦除")) {
+		if s := pct + "    " + elapsed; fits(s) {
+			return s
+		}
+		return pct
+	}
+	if rate, eta := p.rate.Estimate(now, n, p.total); rate > 0 {
+		speed := app.WriteSpeed(rate, p.oneX)
+		if speed == "" {
+			speed = size(int(rate)) + "/s"
+		}
+		short := pct + "    " + speed
+		if eta > 0 {
+			s := int(eta / time.Second)
+			full := short + fmt.Sprintf("    剩余约 %02d:%02d:%02d", s/3600, s/60%60, s%60)
+			if fits(full) {
+				return full
+			}
+		}
+		if fits(short) {
+			return short
+		}
+		if p.oneX > 0 && fits(speed) {
+			return speed
+		}
+	} else if s := fmt.Sprintf("%s / %s    %s      %s", size(int(n)), size(int(p.total)), pct, elapsed); fits(s) {
+		return s
+	}
+	return pct
+}
+
+func (p progressState) fittingDetail(h H, w int, elapsed string) string {
+	return p.detail(time.Now(), elapsed, func(s string) bool {
+		dw, _ := iup.DrawGetTextSize(h, s)
+		return dw+px(175) <= w
+	})
+}
+
 func paintProgress(h H, _, _ float64) int {
 	iup.DrawBegin(h)
 	defer iup.DrawEnd(h)
@@ -261,20 +314,7 @@ func paintProgress(h H, _, _ float64) int {
 		if n > current.total {
 			n = current.total
 		}
-		detail = fmt.Sprintf("%s / %s    %d%%      %s", size(int(n)), size(int(current.total)), n*100/current.total, detail)
-		pct := fmt.Sprintf("%d%%", n*100/current.total)
-		if current.total == 65536 && (strings.Contains(current.stage, "格式化") || strings.Contains(current.stage, "擦除")) {
-			detail = pct + "    " + fmt.Sprintf("已用 %02d:%02d", seconds/60, seconds%60)
-		} else if rate, eta := currentRate.Estimate(time.Now(), n, current.total); rate > 0 {
-			detail = pct + "    " + size(int(rate)) + "/s"
-			if eta > 0 {
-				s := int(eta / time.Second)
-				detail += fmt.Sprintf("    剩余约 %02d:%02d:%02d", s/3600, s/60%60, s%60)
-			}
-		}
-		if dw, _ := iup.DrawGetTextSize(h, detail); dw+px(175) > w {
-			detail = pct
-		}
+		detail = current.fittingDetail(h, w, detail)
 		box(h, 0, y, int(int64(w)*n/current.total), trackH, accent)
 	} else {
 		// The drive supplies no percentage for discovery, flushing or closing.

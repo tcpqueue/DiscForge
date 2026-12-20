@@ -122,17 +122,29 @@ func execute(ctx context.Context, args []string, out, errors io.Writer) error {
 	usage := fmt.Errorf("参数不正确，请查看 --help")
 	var last string
 	var stamp time.Time
-	progress := disc.Progress(func(name string, n, total int64) {
-		if name == last && n != total && time.Since(stamp) < time.Second {
+	var writeRate app.Rate
+	report := func(name string, n, total, oneX int64) {
+		now := time.Now()
+		if oneX > 0 {
+			writeRate.Update(now, n, n == 0 || name != last)
+		}
+		if name == last && n != total && now.Sub(stamp) < time.Second {
 			return
 		}
-		last, stamp = name, time.Now()
+		last, stamp = name, now
 		if total > 0 {
-			fmt.Fprintf(errors, "%s  %d%%\n", name, n*100/total)
+			var detail string
+			if oneX > 0 {
+				if rate, _ := writeRate.Estimate(now, n, total); rate > 0 {
+					detail = "    " + app.WriteSpeed(rate, oneX)
+				}
+			}
+			fmt.Fprintf(errors, "%s  %d%%%s\n", name, n*100/total, detail)
 		} else {
 			fmt.Fprintln(errors, name)
 		}
-	})
+	}
+	progress := disc.Progress(func(name string, n, total int64) { report(name, n, total, 0) })
 	if op == "report" {
 		if len(a) != 2 {
 			return usage
@@ -147,7 +159,7 @@ func execute(ctx context.Context, args []string, out, errors io.Writer) error {
 	}
 	if op == "iso" || op == "burn" || op == "copy" {
 		var v *disc.Volume
-		opt := app.WriteOptions{Target: target, Trial: trial, Append: appendMode, Speed: speed, Final: seal, AllowNonstandardBD: allow, Progress: progress, Temp: temp}
+		opt := app.WriteOptions{Target: target, Trial: trial, Append: appendMode, Speed: speed, Final: seal, AllowNonstandardBD: allow, Progress: progress, WriteProgress: report, Temp: temp}
 		if op != "iso" {
 			if !yes || target == "" {
 				return fmt.Errorf("操作光驱需要 --target 和 --yes 明确确认")

@@ -2,6 +2,7 @@
 
 ## 1.2.3 专项回归
 
+- `TestWriteSpeedMedium` 在 13 种模拟盘型上检查写入及回读的进度分流，`TestTrialNeverFallsBack` 检查试写不显示实际写入倍速。`TestWriteSpeedDisplay` 使用可控时间验证 CD、DVD、蓝光的换算、停顿、切换阶段和窄窗口显示。Windows 桌面测试检查写速文本是否放得下，麒麟界面测试检查回读时清除倍速。未用实体刻录机标定速度。
 - `TestControllerPoll` 检查信号中断重试和挂载前管道断开。`TestControllerEOFWhileScanning` 让控制管道在模拟扇区读取中关闭，检查延迟返回的有效 UDF 标识不会触发后续操作。
 - `TestControllerInput` 和 `TestControllerBusyRetry` 覆盖探测期无效输入、提前卸载、挂载后卸载重试与断开。虚拟机使用只读测试镜像，不代表实体坏盘的响应速度。
 - `TestWindowsFallbackVolumeCase` 直接测试无法取得卷标识时的路径比较和空间合计。未使用真实的第三方重定向器。

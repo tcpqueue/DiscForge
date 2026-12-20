@@ -234,13 +234,15 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 	for _, verify := range []bool{false, true} {
 		h := sha256.New()
 		msg := "正在写入光盘"
+		oneX := s.writeUnit()
 		if verify {
+			oneX = 0
 			if e = d.enter(transfer.Verifying); e != nil {
 				return e
 			}
 			msg = "正在回读校验光盘"
 		}
-		d.transfer(msg, 0, count, &last, status)
+		d.transfer(msg, 0, count, &last, status, oneX)
 		for off := 0; off < count; off += block {
 			if e = d.checkpoint(!verify && off > 0); e != nil {
 				return e
@@ -262,7 +264,7 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 				}
 				h.Write(got)
 			}
-			d.transfer(msg, off+block, count, &last, status)
+			d.transfer(msg, off+block, count, &last, status, oneX)
 		}
 		if !verify {
 			status("正在同步光驱缓存，请勿断电")
