@@ -77,6 +77,7 @@ func TestWindowDPI(t *testing.T) {
 	checkFirstInsert(t)
 	checkDriveRemoval(t)
 	checkBDChoices(t)
+	checkBackgroundUI(t)
 	u := syscall.NewLazyDLL("user32.dll")
 	titlePtr, _ := syscall.UTF16PtrFromString(name)
 	hwnd, _, _ := u.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(titlePtr)))

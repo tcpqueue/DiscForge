@@ -46,11 +46,35 @@ func (s Status) block() int {
 	return 16
 }
 func (s Status) BackgroundFormatting() bool {
-	return s.Profile == 0x1a && (s.background == 1 || s.background == 2)
+	return s.Profile == 0x1a && (s.Background == BackgroundPaused || s.Background == BackgroundRunning)
+}
+func (s Status) CanResumeBackground() bool {
+	return s.Profile == 0x1a && s.Background == BackgroundPaused && !s.ReadOnly && s.Key != [32]byte{}
+}
+
+// The full medium key includes the changing format status. Only use this
+// comparison AFTER a verified restart, never to authorize a write.
+func (s Status) sameDVDLayout(q Status) bool {
+	if s.Profile != 0x1a || q.Profile != s.Profile || (q.Background != BackgroundComplete && q.Background != BackgroundRunning) || q.Unformatted || q.ReadOnly || q.Open || q.Total < 320 {
+		return false
+	}
+	if s.Unformatted {
+		return q.State == 0 && q.Valid
+	}
+	if s.Total != q.Total || s.State != q.State || s.End != q.End || s.dvdHeader == [32]byte{} || s.dvdHeader != q.dvdHeader {
+		return false
+	}
+	if s.randomUDF != nil {
+		return q.randomUDF != nil && s.randomUDF.Key == q.randomUDF.Key
+	}
+	return q.randomUDF == nil
 }
 func (s Status) Writable() error {
-	if s.BackgroundFormatting() {
-		return fmt.Errorf("DVD+RW 后台格式化尚未完成，请在光驱工具中继续或等待完成")
+	if s.CanResumeBackground() {
+		return fmt.Errorf("DVD+RW 后台格式化已暂停，请在光驱工具中选择“继续后台格式化”")
+	}
+	if s.BackgroundFormatting() && s.Background != BackgroundRunning {
+		return fmt.Errorf("DVD+RW 后台格式化已暂停，暂时无法写入")
 	}
 	if s.ReadOnly {
 		return fmt.Errorf("只读设备或盘片，请导出或转存")
@@ -75,7 +99,7 @@ func (d *Drive) setupMode(s Status, final bool, speed int, trial *trialMode) err
 	}
 	if s.CD() || s.minus() {
 		// MODE SENSE(10) with DBD, then MODE SELECT(10) page 05 only.
-		b, e := d.get(0x5a, 8, 5<<24, 128)
+		b, e := d.modeSense(5, 128)
 		if e != nil {
 			return e
 		}
@@ -175,7 +199,13 @@ func (d *Drive) randomStatus(s Status, info []byte) (Status, error) {
 	}
 	hash := sha256.New()
 	hash.Write([]byte{byte(s.Profile)})
-	hash.Write(info[:16])
+	// A background format may finish while staging or verifying. Normalize
+	// only the two ready states, preserving every other identity bit.
+	id := [16]byte(info[:16])
+	if s.Profile == 0x1a && s.Background == BackgroundRunning {
+		id[7] |= 3
+	}
+	hash.Write(id[:])
 	hash.Write(f)
 	if f[8]&3 == 1 {
 		s.Unformatted = true
@@ -199,9 +229,17 @@ func (d *Drive) randomStatus(s Status, info []byte) (Status, error) {
 		return s, e
 	}
 	hash.Write(h)
+	if s.Profile == 0x1a {
+		s.dvdHeader = sha256.Sum256(h)
+	}
 	copy(s.Key[:], hash.Sum(nil))
+	empty := bytes.Equal(h, make([]byte, len(h)))
+	if empty && (s.State == 2 || s.State == 3) && !s.Open && !s.ReadOnly && cap%s.block() == 0 && be.Uint32(f[8:])&0xffffff == B && d.blankCandidate(cap) {
+		s.CheckBlank = true
+		s.State = 0
+	}
 	s.Open = false
-	if (s.State == 0 && bytes.Equal(h, make([]byte, len(h)))) || (bytes.Equal(h[:len(erased)], erased) && bytes.Equal(h[len(erased):], make([]byte, len(h)-len(erased)))) {
+	if (s.State == 0 && empty) || (bytes.Equal(h[:len(erased)], erased) && bytes.Equal(h[len(erased):], make([]byte, len(h)-len(erased)))) {
 		s.State = 0
 		s.Valid = true
 		s.Free = cap
@@ -214,7 +252,10 @@ func (d *Drive) randomStatus(s Status, info []byte) (Status, error) {
 	if string(desc[1:6]) == "BEA01" {
 		p, err := disc.InspectRandomUDF(d, cap)
 		if err != nil {
-			// Foreign, incomplete or inconsistent UDF layouts stay readable.
+			p, err = disc.InspectForeignUDF(d, cap)
+		}
+		if err != nil {
+			// Unsupported, incomplete or inconsistent layouts stay readable.
 			d.sampleUDF(hash, 0, cap, desc)
 			copy(s.Key[:], hash.Sum(nil))
 			return s, nil
@@ -222,7 +263,7 @@ func (d *Drive) randomStatus(s Status, info []byte) (Status, error) {
 		hash.Write(p.Key[:])
 		copy(s.Key[:], hash.Sum(nil))
 		s.randomUDF = &p
-		s.End, s.Next, s.Free = p.End, p.End, disc.RandomLimit(cap)-p.End
+		s.End, s.Next, s.Free = p.End, p.End, p.Limit()-p.End
 		s.State, s.Valid = 1, true
 		return s, nil
 	}
@@ -305,7 +346,7 @@ func (d *Drive) Initialize(expect Status, progress func(string)) error {
 	if e != nil {
 		return e
 	}
-	if s.Key != expect.Key || s.Profile != expect.Profile || s.ReadOnly {
+	if s.Key != expect.Key || s.Profile != expect.Profile || s.Background != expect.Background || s.ReadOnly {
 		return fmt.Errorf("介质发生变化或只读")
 	}
 	if s.Unformatted || s.BackgroundFormatting() {

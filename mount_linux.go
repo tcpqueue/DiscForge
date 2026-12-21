@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"discforge/internal/app"
 	"fmt"
 	"github.com/godbus/dbus/v5"
 	"io"
@@ -59,13 +60,33 @@ func releaseForDevice(p string) error {
 	return releaseLocked(p)
 }
 
-// Only an explicit unmount action may operate on another program's mount.
-func releaseLocked(p string) error {
+// Only a confirmed operation may also release the file manager's mount.
+// Exit and ordinary scans must never unmount an external volume.
+func prepareWrite(ctx context.Context, p string) error {
+	mountMu.Lock()
+	defer mountMu.Unlock()
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	if e := releaseSessionLocked(p); e != nil {
+		return e
+	}
+	if e := app.UnmountOptical(ctx, p); e != nil {
+		return e
+	}
+	delete(owned, p)
+	return nil
+}
+func releaseSessionLocked(p string) error {
 	if pendingMounts[p] != nil {
 		return fmt.Errorf("光驱正在等待挂载授权或挂载助手退出，请稍后重试")
 	}
-	if err := closeSession(p); err != nil {
-		return err
+	return closeSession(p)
+}
+
+func releaseLocked(p string) error {
+	if e := releaseSessionLocked(p); e != nil {
+		return e
 	}
 	if ref, ok := owned[p]; ok {
 		if ref == currentMount(p, true) {

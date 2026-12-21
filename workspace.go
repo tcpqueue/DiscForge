@@ -3,6 +3,7 @@ package main
 import (
 	"discforge/disc"
 	"discforge/internal/buildinfo"
+	"discforge/mmc"
 	"fmt"
 	"github.com/gen2brain/iup-go/iup"
 	"os"
@@ -241,7 +242,14 @@ func configure() {
 		b.SetAttribute("TITLE", "刻录后回读校验（当前盘片必选）")
 	}
 	var advanced H
-	controls := []H{row(iup.Label("刻录速度"), iup.Fill(), rate), b, c, a}
+	fallback := option("指定速度不受支持时，允许使用光驱默认速度", preferences.AllowAutoSpeed)
+	controls := []H{row(iup.Label("刻录速度"), iup.Fill(), rate), fallback, b}
+	var quick H
+	if medium.Random() && !medium.ForeignUDF() {
+		quick = option("快速校验（完整校验目录，小文件全读，大文件抽检）", preferences.QuickVerify)
+		controls = append(controls, quick)
+	}
+	controls = append(controls, c, a)
 	dir := preferences.Stage
 	field := raster(iup.Text().SetAttribute("READONLY", "YES"), 260, fieldHeight)
 	showDir := func() {
@@ -293,6 +301,10 @@ func configure() {
 			prefs.verify = val(b) == "ON"
 		}
 		prefs.eject = val(c) == "ON"
+		preferences.AllowAutoSpeed = val(fallback) == "ON"
+		if quick != 0 {
+			preferences.QuickVerify = val(quick) == "ON"
+		}
 		if advanced != 0 {
 			advancedBD = val(advanced) == "ON"
 		}
@@ -318,6 +330,7 @@ func ejectDrive() {
 		defer d.Close()
 		return d.Eject()
 	}, func() {
+		delete(askedBackground, p)
 		disconnectDrive(p)
 		if offlineSource == "" {
 			notify("光盘已弹出")
@@ -346,6 +359,12 @@ func refreshDriveList(paths []string, read func()) {
 	}
 }
 func primaryAction() {
+	if mode == dataMode && dev != "" && dev == pick() && medium.BackgroundFormatting() && medium.Writable() != nil {
+		if offlineSource == "" && medium.CanResumeBackground() && askBackground(dev, medium) {
+			resumeBackground(dev, medium)
+		}
+		return
+	}
 	switch mode {
 	case imagesMode:
 		if imagePath == "" {
@@ -555,6 +574,12 @@ func updatePrimary() {
 	if formatIssue() != nil {
 		ready = false
 	}
+	if mode == dataMode && dev != "" && dev == pick() && medium.BackgroundFormatting() && medium.Writable() != nil {
+		text, ready = "等待格式化", false
+		if medium.CanResumeBackground() {
+			text, ready = resumeAction, true
+		}
+	}
 	if offlineSource != "" && mode != imagesMode {
 		ready = false
 		text = "等待原光盘"
@@ -640,8 +665,11 @@ func updateWorkspace(count, total, pending int) {
 	free := size(used) + " / " + size(capacity)
 	if dev == "" {
 		free = "DVD 参考容量  4.38 GiB"
-	} else if medium.BackgroundFormatting() {
-		free = "后台格式化未完成"
+	} else if medium.BackgroundFormatting() && medium.Writable() != nil {
+		free = "后台格式化进行中"
+		if medium.Background == mmc.BackgroundPaused {
+			free = "后台格式化已暂停"
+		}
 	} else if medium.Unformatted {
 		free = "尚未格式化"
 	} else if medium.ReadOnly {
@@ -664,8 +692,19 @@ func updateWorkspace(count, total, pending int) {
 	case !has:
 	case offlineSource != "":
 		note = "原光盘已断开，列表保留了未保存的修改。请重新连接光驱并放入原盘。"
+	case medium.CanResumeBackground():
+		note = "DVD+RW 后台格式化已暂停。可在光驱工具中继续，保留已有文件。"
+	case medium.BackgroundFormatting() && medium.Background == mmc.BackgroundRunning:
+		note = "DVD+RW 正在后台格式化，尚不可写。请勿退盘或断电。"
+		if medium.Writable() == nil && vol.Writable() && issue == nil {
+			note = "DVD+RW 正在后台格式化，已可刻录。请勿退盘或断电。"
+		} else if issue != nil {
+			note = issue.Error()
+		}
 	case medium.BackgroundFormatting():
-		note = "DVD+RW 后台格式化未完成。可在光驱工具中选择擦除 / 格式化，继续或等待格式化。"
+		note = "DVD+RW 后台格式化已暂停，当前光驱无法继续。"
+	case medium.CheckBlank:
+		note = "光驱报告已有记录。刻录前将检查全盘，发现非零或不可读扇区即停止。"
 	case medium.Unformatted && medium.Profile == 0x2a:
 		note = "双层 DVD+RW 请先使用光驱厂商工具完成格式化。"
 	case medium.Unformatted:
@@ -689,7 +728,10 @@ func updateWorkspace(count, total, pending int) {
 	case mode == dataMode && dev != "" && medium.NonStandardBD(projectRevision()):
 		note = "当前蓝光 UDF 版本可能无法在其他设备上读取。推荐使用 UDF 2.50。"
 	case mode == dataMode && dev != "" && medium.Random() && (vol.RandomWritable() || vol.End == 0 && selectedRevision() > 0):
-		note = "UDF 数据盘会保留旧文件区，写入新目录并强制回读校验。"
+		note = "UDF 数据盘会保留旧文件区，校验通过后再切换目录。"
+		if medium.ForeignUDF() {
+			note = "第三方 UDF。首次追加会核对空闲区并转换目录，请先备份重要文件。"
+		}
 	case mode == dataMode && used > capacity:
 		note = "超出参考容量，请核对目标介质。"
 	}

@@ -7,6 +7,7 @@ import (
 	"discforge/internal/storage"
 	"discforge/internal/transfer"
 	"discforge/mmc"
+	"errors"
 	"fmt"
 	"github.com/gen2brain/iup-go/iup"
 	"io"
@@ -218,6 +219,11 @@ func setDrives(a []string) {
 			delete(models, name)
 		}
 	}
+	for p := range askedBackground {
+		if !drivePresent(a, p) {
+			delete(askedBackground, p)
+		}
+	}
 	known = a
 	sel := 1
 	if old != "" {
@@ -404,8 +410,10 @@ func loadDrive(p string, d *mmc.Drive, m mmc.Status) {
 func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 	attach := canAttachDisc()
 	reconnect := offlineSource != ""
+	askedKey := askedBackground[p]
+	var offer bool
 	var q, original *disc.Volume
-	var notReady bool
+	var notReady, emptyTray bool
 	var model string
 	var renamed int
 	task("正在读取介质和轨道…", func() error {
@@ -420,6 +428,7 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 			if e != nil {
 				// A refresh just after tray closure can beat spin-up. Keep
 				// the UI responsive and the scanner armed until it is ready.
+				emptyTray = errors.Is(e, mmc.ErrNoMedia)
 				notReady = (attach || reconnect) && d.Ready() != nil
 				d.Close()
 				if notReady {
@@ -431,6 +440,12 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 		d.Context = vol.Context
 		defer func() { d.Context = nil }()
 		model = d.ModelName()
+		// Offer after probing but before reading the directory or merging
+		// pending files. Release the probe before the modal decision.
+		if shouldOfferBackground(m, askedKey, reconnect) {
+			offer = true
+			return errors.Join(d.ScanErr(), d.Close())
+		}
 		if reconnect {
 			return nil
 		}
@@ -454,11 +469,29 @@ func loadTarget(p string, d *mmc.Drive, m mmc.Status, onBlank func()) {
 		}
 		return nil
 	}, func() {
+		if emptyTray {
+			delete(askedBackground, p)
+		}
 		if notReady {
 			waitForDisc(p)
 			return
 		}
 		models[p] = model
+		if offer {
+			if closing || hiddenWait || pick() != p {
+				return
+			}
+			if askBackground(p, m) {
+				resumeBackground(p, m)
+			} else if !closing && pick() == p {
+				// Re-probe after the question in case the disc was changed.
+				loadDrive(p, nil, mmc.Status{})
+			}
+			return
+		}
+		if !m.CanResumeBackground() {
+			delete(askedBackground, p)
+		}
 		if reconnect {
 			if e := reconnectDrive(p, d, m); e != nil {
 				d.Close()
@@ -499,7 +532,7 @@ func acceptDisc(p string, r io.Closer, m mmc.Status, q, original *disc.Volume, r
 	}
 	custom := val(label)
 	keepLabel := attach && custom != baselineLabel
-	if original == nil && !keepLabel && m.State != 0 && (m.Writable() != nil || !q.Writable()) {
+	if original == nil && !keepLabel && m.State != 0 && !m.BackgroundFormatting() && (m.Writable() != nil || !q.Writable()) {
 		mode = copyMode
 	} else if mode == imagesMode {
 		mode = dataMode
@@ -752,14 +785,34 @@ func burnMode(trial bool) {
 	if trial {
 		final, check = false, false
 	}
-	after := prefs.eject
+	backgroundActive := medium.BackgroundFormatting()
+	after := prefs.eject && !backgroundActive
+	quick := medium.Random() && !medium.ForeignUDF() && preferences.QuickVerify
+	fellBack := false
 	rate := []int{0, -1, -2, 2, 4, 8, 16}[prefs.rate]
 	verifyText := "关闭"
 	if check {
 		verifyText = "开启"
+		if quick {
+			verifyText = "快速"
+		}
 	}
 	msg := fmt.Sprintf("目标 %s     格式 %s     卷标 %s\n\n%s\n速度 %s     回读校验 %s\n\n请确认已备份重要数据。写入不可撤销，隐藏文件不会释放空间。", p, recordingFormat(), vol.Label, summary.GetAttribute("TITLE"), rates[prefs.rate], verifyText)
-	if vol.HistoryTrack() > 0 {
+	if medium.CheckBlank {
+		msg += "\n光驱报告已有记录，写入前将全盘检查。遇到非零或不可读扇区会停止。"
+	}
+	if medium.BackgroundFormatting() {
+		msg += "\n后台格式化仍在运行，本次不会自动退盘。请勿断电。"
+	}
+	if preferences.AllowAutoSpeed && rate != 0 {
+		msg += "\n指定速度不受支持时，将使用光驱默认速度。"
+	}
+	if medium.ForeignUDF() {
+		msg += "\n首次追加会在复核空闲区后写入映刻管理的 UDF 目录，原文件内容保留。其他软件可能无法再追加。请先备份。"
+	}
+	if vol.BridgeAppend() {
+		msg += "\n原 ISO 与 UDF 目录一致，本次仅新增 ISO 会话。仍使用旧 UDF 目录的设备可能看不到新增文件。"
+	} else if vol.HistoryTrack() > 0 {
 		msg += fmt.Sprintf("\n\n混合盘将沿用第 %d 条轨道的 %s，仅保留当前列表中的文件。早期其他格式的独有文件留在原轨道，不会自动合并。", vol.HistoryTrack(), vol.FormatName())
 	}
 	if dev != "" && vol.Format == "UDF" {
@@ -778,7 +831,11 @@ func burnMode(trial bool) {
 		msg += "\n将新建独立的 " + vol.FormatName() + " 会话，原会话保持只读。"
 	}
 	if dev != "" && medium.Random() {
-		msg += "\n可随机写入的盘片始终执行回读校验，不封盘。"
+		if quick {
+			msg += "\n快速校验会回读全部目录和小文件，超过 1 MiB 的文件抽检首尾及每 MiB 数据，无法发现所有错误。"
+		} else {
+			msg += "\n可随机写入的盘片将完整回读校验，不封盘。"
+		}
 	} else if final {
 		msg += "\n\n已选择封盘，之后不能再追加。"
 	} else {
@@ -842,19 +899,28 @@ func burnMode(trial bool) {
 		if e != nil {
 			return e
 		}
-		if e = backend.Release(p); e != nil {
+		if runtime.GOOS == "linux" {
+			post("正在检查并卸载目标光盘…")
+		}
+		if e = backend.PrepareWrite(vol.Context, p); e != nil {
 			return e
 		}
 		released = true
 		if e = reader.Close(); e != nil {
 			return e
 		}
+		if e = vol.Context.Err(); e != nil {
+			return e
+		}
 		d, e := backend.Open(p, true)
 		if e != nil {
-			return fmt.Errorf("无法独占光驱，请先卸载挂载目录并重新读取：%w", e)
+			return fmt.Errorf("无法独占光驱 %s，请关闭占用该盘的程序后重试：%w", p, e)
 		}
 		defer d.Close()
 		bindWrite(d)
+		d.QuickVerify = quick
+		d.AllowAutoSpeed = preferences.AllowAutoSpeed
+		d.SpeedFallback = func() { fellBack = true; post("光驱不支持指定速度，已改用光驱默认速度") }
 		post("正在复查光盘和写入位置…")
 		if trial {
 			return d.TrialRecording(recording, rate, post)
@@ -887,11 +953,20 @@ func burnMode(trial bool) {
 		watching = true
 		previousFailed = ""
 		text := "写入完成。"
-		if check {
+		if fellBack {
+			text += "已使用光驱默认速度。"
+		}
+		if quick {
+			text += "快速校验通过。"
+		} else if check {
 			text += "逐扇区回读校验通过。"
 		}
 		if !after {
-			text += "\n系统文件管理器可能仍显示旧目录，请弹出后重新放入。"
+			if backgroundActive {
+				text += "\n后台格式化完成前请勿断电或退盘。"
+			} else {
+				text += "\n系统文件管理器可能仍显示旧目录，请弹出后重新放入。"
+			}
 			jobs <- readDrive
 		}
 		message(text)

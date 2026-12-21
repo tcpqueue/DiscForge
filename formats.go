@@ -28,6 +28,9 @@ func effectiveOptions(s mmc.Status) (seal, verify bool) {
 }
 
 func recordingFormat() string {
+	if vol.Format == "ISO" {
+		return disc.ISORecordingFormat
+	}
 	if medium.Random() && vol.Format == "UDF" {
 		return disc.RevisionName(vol.UDFRevision()) + "（随机写入）"
 	}
@@ -57,10 +60,14 @@ func showFormats(v *disc.Volume) {
 	format.SetAttribute("REMOVEITEM", "ALL")
 	choice := 1
 	if v.End != 0 {
-		format.SetAttribute("1", v.FormatName()).SetAttribute("TIP", "已沿用原文件系统。需要更改格式时请先转存为新项目。")
+		tip := "当前光盘格式为 " + v.FormatName() + "。需要更改格式时请先转存为新项目。"
+		if v.Format == "ISO" {
+			tip = "当前格式为 " + v.FormatName() + "。追加时将写入 " + disc.ISORecordingFormat + "。"
+		}
+		format.SetAttribute("1", v.FormatName()).SetAttribute("TIP", tip)
 	} else {
 		for i, rev := range formatRevisions {
-			name := "ISO9660 + Joliet + Rock Ridge"
+			name := disc.ISORecordingFormat
 			if rev != 0 {
 				name = disc.RevisionName(rev)
 			}

@@ -12,7 +12,7 @@ func ReadProject(r io.ReaderAt, starts []int, end int, recorded func(int, int) (
 }
 func (cache signatureCache) readProject(r io.ReaderAt, starts []int, end int, recorded func(int, int) (int, error)) (*Volume, error) {
 	combined, err := cache.readSessions(r, starts, end, recorded)
-	if err != nil || !combined.Mixed || combined.Partial || len(starts) < 2 {
+	if err != nil || !combined.Mixed || combined.Partial || combined.Recovered() {
 		return combined, err
 	}
 	if starts[0] != 0 || end <= starts[len(starts)-1] {
@@ -34,12 +34,24 @@ func (cache signatureCache) readProject(r io.ReaderAt, starts []int, end int, re
 			lastUDF = i
 		}
 	}
-	if lastISO < 0 || lastUDF < 0 || lastISO == lastUDF {
+	if lastISO < 0 || lastUDF < 0 {
 		return combined, nil
 	}
 	last := len(starts) - 1
 	var current *Volume
-	if lastISO > lastUDF {
+	if lastISO == lastUDF {
+		if !combined.bridge || lastISO != last || recorded == nil || (combined.Start == 0 && combined.v.protected) {
+			return combined, nil
+		}
+		n, e := recorded(last, starts[last])
+		if e != nil || n != end {
+			return combined, nil
+		}
+		current, err = openBridge(r, starts[last], end)
+		if err != nil {
+			return combined, nil
+		}
+	} else if lastISO > lastUDF {
 		if lastISO != last {
 			return combined, nil
 		}
@@ -73,7 +85,17 @@ func (cache signatureCache) readProject(r io.ReaderAt, starts []int, end int, re
 func (v *Volume) HistoryTrack() int { return v.historyTrack }
 func (v *Volume) FormatName() string {
 	if v.Format == "ISO" {
-		return "ISO9660"
+		if v.End == 0 {
+			return ISORecordingFormat
+		}
+		name := "ISO9660"
+		if v.joliet {
+			name += " + Joliet"
+		}
+		if v.rockRidge {
+			name += " + Rock Ridge"
+		}
+		return name
 	}
 	name := RevisionName(v.UDFRevision())
 	if v.Sparable() {
@@ -119,8 +141,11 @@ func (v *Volume) CheckMedium(starts []int, end int, recorded func(int, int) (int
 		if e != nil {
 			return e
 		}
-		if q.historyTrack != v.historyTrack || q.Format != v.Format || q.Start != v.Start || q.UDFRevision() != v.UDFRevision() || q.HasVAT() != v.HasVAT() || q.MasteredSession() != v.MasteredSession() || !q.Writable() {
+		if q.bridge != v.bridge || q.bridgeKey != v.bridgeKey || q.End != v.End || q.historyTrack != v.historyTrack || q.Format != v.Format || q.Start != v.Start || q.UDFRevision() != v.UDFRevision() || q.HasVAT() != v.HasVAT() || q.MasteredSession() != v.MasteredSession() || !q.Writable() {
 			return fmt.Errorf("末次文件系统不明确，已停止写入")
+		}
+		if v.BridgeAppend() {
+			return nil
 		}
 	} else if (v.Format == "ISO" && !iso) || (v.Format == "UDF" && !udf) {
 		return fmt.Errorf("文件系统与原盘不一致")

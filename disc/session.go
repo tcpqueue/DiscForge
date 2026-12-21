@@ -430,6 +430,7 @@ func (v *Volume) MergeOther(other *Volume) (err error) {
 	}
 	v.Root.Kids = kids
 	v.bridge = false
+	v.bridgeKey = [32]byte{}
 	v.Mixed = true
 	return nil
 }

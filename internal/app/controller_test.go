@@ -19,7 +19,8 @@ func (r *recorder) Open(p string, w bool) (*mmc.Drive, error) {
 	return nil, errors.New("isolated")
 }
 func (r *recorder) Mount(p string, b bool) (string, error) { panic("mount") }
-func (r *recorder) Release(p string) error {
+func (r *recorder) Release(string) error                   { panic("unexpected eject") }
+func (r *recorder) PrepareWrite(_ context.Context, p string) error {
 	r.calls += "R"
 	if r.cancel != nil {
 		r.cancel()

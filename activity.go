@@ -139,7 +139,11 @@ func requestStop(closeAfter bool) {
 			return
 		}
 	} else if phase == transfer.Maintenance {
-		if alarm(title, "这只停止等待，光驱可能仍在擦除或格式化。请勿断电、退盘或重复操作。", "继续等待", "停止等待", "") != 2 {
+		warn := "这只停止等待，光驱可能仍在擦除或格式化。请勿断电、退盘或重复操作。"
+		if waitingBackground {
+			warn = "这只停止等待，光驱可能仍在后台格式化。请勿断电、退盘或重复操作。"
+		}
+		if alarm(title, warn, "继续等待", "停止等待", "") != 2 {
 			return
 		}
 	} else if closeAfter && !confirm("取消当前任务，等待清理完成后关闭窗口吗？") {

@@ -21,7 +21,9 @@ type Recording struct {
 	final    bool
 	revision int
 	plan     *disc.RandomUDF
+	original disc.RandomUDF
 	digest   [32]byte
+	payload  payloadRanges
 }
 
 func (r *Recording) prepared() (*Recording, error) {
@@ -33,16 +35,52 @@ func (r *Recording) prepared() (*Recording, error) {
 	return r, nil
 }
 
+func (d *Drive) checkReadyForRecording(s Status) error {
+	if s.CheckBlank {
+		if e := d.checkZeroRange(0, s.Total, nil); e != nil {
+			return e
+		}
+		if e := d.Confirm(s); e != nil {
+			return e
+		}
+	}
+	if s.BackgroundFormatting() {
+		if e := d.Ready(); e != nil {
+			return fmt.Errorf("DVD+RW 正在格式化，光驱还未就绪：%w", e)
+		}
+		q, e := d.Probe()
+		if e != nil {
+			return e
+		}
+		if !q.sameTarget(s) || q.Writable() != nil {
+			return ErrMediumChanged
+		}
+	}
+	return nil
+}
+
 func (s Status) sameTarget(t Status) bool {
-	return s.Key == t.Key && s.Profile == t.Profile && s.State == t.State && s.Track == t.Track &&
+	return s.CheckBlank == t.CheckBlank && s.Key == t.Key && s.Profile == t.Profile && s.State == t.State && s.Track == t.Track &&
 		s.Next == t.Next && s.End == t.End && s.Total == t.Total && s.Free == t.Free
 }
 
 func (d *Drive) ReadProject(s Status) (*disc.Volume, error) {
+	foreign := s.ForeignUDF()
+	if foreign {
+		if v, e := s.randomUDF.OpenForeign(d); e == nil {
+			return v, nil
+		}
+		// Failed import must not prevent read-only recovery.
+		s.End = s.Total
+		s.randomUDF = nil
+	}
 	project := s.Writable() == nil && s.State == 1 && !s.Random()
 	v, e := disc.ReadDirectory(d, s.Starts, s.End, func(i, x int) (int, error) { return d.RecordedEnd(i+1, x) }, project)
 	if e != nil {
 		return nil, e
+	}
+	if foreign {
+		v.Partial = true
 	}
 	if s.randomUDF != nil && !v.Recovered() {
 		if e = v.BindRandomUDF(*s.randomUDF); e != nil {
@@ -52,6 +90,8 @@ func (d *Drive) ReadProject(s Status) (*disc.Volume, error) {
 	}
 	return v, nil
 }
+
+func (s Status) ForeignUDF() bool { return s.randomUDF != nil && s.randomUDF.Foreign() }
 
 func (s Status) BluRay() bool { return s.Profile == 0x41 || s.Profile == 0x43 }
 
@@ -91,6 +131,9 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 	if v == nil || f == nil || !v.Writable() || v.Mixed || v.Partial || (s.State == 0) != (v.End == 0) {
 		return nil, fmt.Errorf("项目与目标盘不匹配或只读")
 	}
+	if s.Random() && v.HistoryTrack() != 0 {
+		return nil, fmt.Errorf("可随机写入介质不能使用顺序历史会话")
+	}
 	if s.Random() && final {
 		return nil, fmt.Errorf("可随机写入介质不支持封盘")
 	}
@@ -108,6 +151,9 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 		return nil, e
 	}
 	r := &Recording{target: s, stage: f, final: final, revision: v.UDFRevision()}
+	if s.Random() && !s.ForeignUDF() {
+		v = v.WithPayloadObserver(r.notePayload)
+	}
 	if v.Format == "UDF" {
 		if e := s.CheckUDF(r.revision, final); e != nil {
 			return nil, e
@@ -121,6 +167,7 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 				return nil, e
 			}
 			r.plan = &p
+			r.original = v.OriginalGeneration()
 			h := sha256.New()
 			if e = transfer.CopyN(v.Context, h, io.NewSectionReader(f, 0, int64(p.End-s.Next)*B), int64(p.End-s.Next)*B); e != nil {
 				return nil, e
@@ -137,7 +184,7 @@ func (s Status) PrepareRecording(v *disc.Volume, f *os.File, final bool) (*Recor
 	if e := v.PrepareTrack(f, s.Next, s.Next+s.Free, s.block()); e != nil {
 		return nil, e
 	}
-	if s.Random() && s.Next > 0 {
+	if s.Random() && (s.Next > 0 || len(r.payload) > 0) {
 		info, err := f.Stat()
 		if err != nil {
 			return nil, err
@@ -178,7 +225,7 @@ func (d *Drive) WriteRecording(r *Recording, speed int, verify bool, status func
 	if r.plan != nil {
 		return d.writeRandomUDF(r, speed, status)
 	}
-	return d.burnVerified(r.target, r.stage, r.final, speed, verify, status, &r.digest, nil)
+	return d.burnVerified(r.target, r.stage, r.final, speed, verify, status, r, nil)
 }
 
 // Check before staging an image and again on the exclusive handle.
@@ -204,11 +251,6 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 	if e = s.CheckUDF(r.revision, r.final); e != nil {
 		return e
 	}
-	if s.randomUDF != nil {
-		if e = s.randomUDF.ValidateAllocation(d); e != nil {
-			return e
-		}
-	}
 	p := r.plan
 	count := p.End - s.Next
 	fi, e := r.stage.Stat()
@@ -221,6 +263,27 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 	if d.maxTransfer > 0 && d.maxTransfer < s.block()*B {
 		return fmt.Errorf("光驱单次传输上限不足以写入完整记录块")
 	}
+	if s.ForeignUDF() {
+		if p.End > s.randomUDF.Limit() {
+			return fmt.Errorf("导入区间越界")
+		}
+		if e = d.checkZeroRange(s.Next, p.End, status); e != nil {
+			return e
+		}
+		// The blank check can take minutes on optical media. Revalidate
+		// identity and the complete imported tree immediately before writing.
+		if e = d.Confirm(s); e != nil {
+			return e
+		}
+	}
+	if s.randomUDF != nil {
+		if e = r.original.ValidateAllocation(d); e != nil {
+			return e
+		}
+	}
+	if e = d.checkReadyForRecording(s); e != nil {
+		return e
+	}
 	if e = d.enter(transfer.Writing); e != nil {
 		return e
 	}
@@ -230,6 +293,8 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 	block := s.block()
 	buf, got := make([]byte, block*B), make([]byte, block*B)
 	last := transfer.Sampler{}
+	sample := d.samples(r)
+	verifyName := sample.name()
 	var digest [32]byte
 	for _, verify := range []bool{false, true} {
 		h := sha256.New()
@@ -240,7 +305,7 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 			if e = d.enter(transfer.Verifying); e != nil {
 				return e
 			}
-			msg = "正在回读校验光盘"
+			msg = verifyName
 		}
 		d.transfer(msg, 0, count, &last, status, oneX)
 		for off := 0; off < count; off += block {
@@ -252,9 +317,14 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 			}
 			lba := s.Next + off
 			if !verify {
+				if len(sample) > 0 {
+					h.Write(buf)
+				}
 				if e = d.writeBlocks(lba, buf); e != nil {
 					return fmt.Errorf("扇区 %d 写入失败，尚未切换目录：%w", lba, e)
 				}
+			} else if !sample.required(lba, block) {
+				h.Write(buf)
 			} else {
 				if _, e = d.ReadAt(got, int64(lba)*B); e != nil {
 					return e
@@ -271,6 +341,9 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 			if e = d.flush(); e != nil {
 				return e
 			}
+			if len(sample) > 0 && !bytes.Equal(h.Sum(nil), r.digest[:]) {
+				return fmt.Errorf("写入数据与原始计划不同，未切换目录")
+			}
 		} else {
 			copy(digest[:], h.Sum(nil))
 		}
@@ -282,6 +355,11 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 		again, e := d.Probe()
 		if e != nil || !again.sameTarget(s) {
 			return fmt.Errorf("原盘片或目录已改变，停止切换")
+		}
+	}
+	if s.ForeignUDF() {
+		if e = r.original.ValidateAllocation(d); e != nil {
+			return e
 		}
 	}
 	if e = d.enter(transfer.Finalizing); e != nil {
@@ -312,6 +390,34 @@ func (d *Drive) writeRandomUDF(r *Recording, speed int, status func(string)) err
 	actual, e := disc.InspectRandomUDF(d, s.Total)
 	if e != nil || actual != *p {
 		return fmt.Errorf("已写入但新目录未通过复查，请重新读盘")
+	}
+	return nil
+}
+
+func (d *Drive) checkZeroRange(start, end int, status func(string)) error {
+	buf := make([]byte, 32*B)
+	zero := make([]byte, len(buf))
+	if status != nil {
+		status("正在复核待写入区域，请勿退盘")
+	}
+	var progress transfer.Sampler
+	for pos := start; pos < end; {
+		if e := transfer.Err(d.Context); e != nil {
+			return e
+		}
+		if pos+32 > end {
+			buf = buf[:(end-pos)*B]
+		}
+		if _, e := d.ReadAt(buf, int64(pos)*B); e != nil {
+			return e
+		}
+		if !bytes.Equal(buf, zero[:len(buf)]) {
+			return fmt.Errorf("扇区 %d 附近有原始数据，已停止写入", pos)
+		}
+		pos += len(buf) / B
+		if d.Progress != nil && progress.Due(int64(pos-start)*B, int64(end-start)*B) {
+			d.Progress("正在确认待写入扇区为空", int64(pos-start)*B, int64(end-start)*B)
+		}
 	}
 	return nil
 }

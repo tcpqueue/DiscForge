@@ -3,6 +3,7 @@ package main
 import (
 	"discforge/disc"
 	"discforge/mmc"
+	"errors"
 	"fmt"
 	"github.com/gen2brain/iup-go/iup"
 	"runtime"
@@ -30,7 +31,7 @@ func manage() {
 		combined.SetAttributes("FLOATING=YES,VISIBLE=NO")
 	}
 	cancel := action("取消")
-	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("校验、试写与维护…"), action("浏览其他轨道"), combined, action("恢复长文件名"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action("擦除 / 格式化可擦写盘"), cancel).SetAttributes(layout("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL"))
+	box := iup.Vbox(iup.Label("当前设备  "+p), action("诊断当前盘片"), action("校验、试写与维护…"), action("浏览其他轨道"), combined, action("恢复长文件名"), action("只读挂载 UDF"), sessionButton, action("读出挂载目录并合并"), action("卸载文件系统"), action("修复未关闭会话"), action(maintenanceLabel(p)), cancel).SetAttributes(layout("GAP=7,MARGIN=18x14,NORMALIZESIZE=HORIZONTAL"))
 	dlg = iup.Dialog(box)
 	dialogKeys(dlg, cancel, cancel)
 	dlg.SetAttribute("TITLE", "光驱工具")
@@ -117,15 +118,31 @@ func manage() {
 			review("光盘诊断 · "+p, report, false)
 			return
 		}
-		erase := result == "擦除 / 格式化可擦写盘"
+		// Recheck the real media after a menu has been open. A stale
+		// resume button can never turn into an erase confirmation.
+		if result == resumeAction || result == runningAction || result == eraseAction && status.BackgroundFormatting() {
+			switch {
+			case status.CanResumeBackground():
+				if (dev == p && medium.BackgroundFormatting() && medium.Key != status.Key) || (offlineSource != "" && !matchesSource(status)) {
+					message("盘片已变化，请刷新后重试。")
+					return
+				}
+				if askBackground(p, status) {
+					resumeBackground(p, status)
+				}
+			case status.BackgroundFormatting() && status.Background == mmc.BackgroundRunning:
+				message("DVD+RW 正在后台格式化。请等待完成，不要退盘或断电。")
+			default:
+				message("当前光盘没有可继续的后台格式化任务，请刷新检查。")
+			}
+			return
+		}
+		erase := result == eraseAction
 		warn := "关闭末次轨道和会话会永久改变盘片，请先保存数据。"
 		if erase {
 			warn = "快速擦除会使所有目录失效，请先备份。"
 			if status.Random() {
 				warn = "这将覆盖整盘数据或初始化未格式化盘。操作不可恢复，耗时可能很长。"
-				if status.BackgroundFormatting() {
-					warn = "此操作只会继续或等待 DVD+RW 后台格式化，不会清空已有数据。请勿断电或退盘。"
-				}
 			}
 		}
 		if dirtyProject() {
@@ -383,11 +400,17 @@ func poll() {
 				// Permission to open a new descriptor can differ from the
 				// already authorized reader. Only drop a live source when
 				// the device is gone or an opened drive reports no medium.
+				if errors.Is(err, mmc.ErrNoMedia) {
+					delete(askedBackground, p)
+				}
 				if source == p && d != nil {
 					disconnectDrive(p)
 				}
 				waitForDisc(p)
 				return
+			}
+			if !s.CanResumeBackground() {
+				delete(askedBackground, p)
 			}
 			if dev == p && key != s.Key && dirtyProject() && !canAttachDisc() {
 				disconnectDrive(p)
@@ -402,6 +425,10 @@ func poll() {
 				return
 			}
 			if p == dev && key == s.Key {
+				if medium.Background != s.Background {
+					medium = s
+					refresh()
+				}
 				return
 			}
 			if dirtyProject() && !canAttachDisc() {

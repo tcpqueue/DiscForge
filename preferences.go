@@ -15,6 +15,8 @@ func (nativeMounts) Mount(p string, b bool) (string, error)                { ret
 func (nativeMounts) Session(ctx context.Context, p string) (string, error) { return sessionUDF(ctx, p) }
 func (nativeMounts) Release(p string) error                                { return releaseForDevice(p) }
 
+func (nativeMounts) PrepareWrite(ctx context.Context, p string) error { return prepareWrite(ctx, p) }
+
 var backend = app.Controller{Devices: app.Native{}, Mounts: nativeMounts{}}
 var preferences app.Preferences
 

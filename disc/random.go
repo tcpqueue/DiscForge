@@ -20,6 +20,8 @@ const (
 )
 
 type RandomUDF struct {
+	foreignLimit            int
+	treeKey                 [32]byte
 	End, Capacity, Revision int
 	Key                     [32]byte
 	setID                   [128]byte
@@ -99,7 +101,7 @@ func InspectRandomUDF(r io.ReaderAt, capacity int) (p RandomUDF, err error) {
 	}
 	copy(p.setID[:], main[72:200])
 	need(u(l, 212) == B && l[242] == 2 && u(l, 268) == maps && u(l, 436) == start+16 && h(l, 256) == maps-1, "UDF 逻辑卷布局不匹配")
-	need(u(d, 184) == 4 && u(d, 188) == randomBase && u(d, 192) == start-randomBase && u(d, 64)+blocks(u(d, 60)) <= u(d, 192), "UDF 可写分区越界")
+	need(u(d, 184) == 4 && u(d, 188) == randomBase && u(d, 192) == start-randomBase && bitmapFits(d), "UDF 可写分区越界")
 	li := read(r, start+16, B)
 	checkDescriptor(li, start+16, 9, 126+maps*8)
 	p.next = u(li, 40)
@@ -176,10 +178,14 @@ func (v *Volume) PrepareRandomUDF(f *os.File, start, capacity int) (plan RandomU
 		need((v.R == nil || v.detached) && v.v == nil, "新盘只能写入独立项目")
 	} else {
 		need(v.RandomWritable() && v.random.Capacity == capacity, "仅支持追加到匹配的可擦写数据卷")
-		p, e := InspectRandomUDF(v.R, capacity)
-		check(e)
-		need(*v.random == p, "原 UDF 盘片已改变")
-		p.validateAllocation(v.R)
+		if v.random.Foreign() {
+			check(v.random.ValidateAllocation(v.R))
+		} else {
+			p, e := InspectRandomUDF(v.R, capacity)
+			check(e)
+			need(*v.random == p, "原 UDF 盘片已改变")
+			p.validateAllocation(v.R)
+		}
 	}
 	info, e := f.Stat()
 	check(e)
@@ -294,6 +300,9 @@ func (v *Volume) writeGeneration(a *writer, capacity int) RandomUDF {
 	align()
 	need(a.pos == randomBase+limit, "分区空间位图边界错误")
 	p.End = a.pos + 64
+	if v.random != nil {
+		need(p.End <= v.random.Limit(), "本次追加超出原盘连续空闲区")
+	}
 	need(p.End <= RandomLimit(capacity), "可擦写盘剩余空间不足以保存目录和副本")
 	p.writeDescriptors(a, hdr, limit, offset, metaFE, count, bitmapPos, len(bits), nf, nd)
 	need(a.pos == p.End, "目录位置异常")
@@ -309,12 +318,20 @@ func spaceBitmap(n, rev, loc int) []byte {
 }
 
 func (v *Volume) MatchesGeneration(p RandomUDF) bool {
-	return v.RandomWritable() && *v.random == p
+	if !v.RandomWritable() {
+		return false
+	}
+	p.treeKey = v.random.treeKey
+	return *v.random == p
 }
 
 // ValidateAllocation checks the existing maps again after locking the drive.
 func (p RandomUDF) ValidateAllocation(r io.ReaderAt) (err error) {
 	defer caught(&err)
+	if p.Foreign() {
+		_, e := p.OpenForeign(r)
+		return e
+	}
 	p.validateAllocation(r)
 	return nil
 }
@@ -322,13 +339,27 @@ func (p RandomUDF) ValidateAllocation(r io.ReaderAt) (err error) {
 // All space inside an immutable generation is marked occupied. Reject
 // edited free-space maps and mismatched metadata copies before appending.
 // This scan runs on open and prepare, never in the idle polling loop.
+func randomBitmap(d []byte) (size, loc int) {
+	// In versions through 1.2.4 our own COW marker used an offset
+	// four bytes early. Never apply this exception to foreign media.
+	need(u(d, 56) == 0 && bytes.Equal(d[72:96], make([]byte, 24)), "分区有其他空间表")
+	if u(d, 60) != 0 {
+		need(u(d, 68) == 0 && bytes.HasPrefix(d[228:], []byte(randomMarker)), "位图指针冲突")
+		return u(d, 60), u(d, 64)
+	}
+	return u(d, 64), u(d, 68)
+}
+func bitmapFits(d []byte) bool {
+	n, pos := randomBitmap(d)
+	return n == 24+(u(d, 192)+7)/8 && pos+blocks(n) <= u(d, 192)
+}
 func (p RandomUDF) validateAllocation(r io.ReaderAt) {
 	main := p.End - 64
 	d := read(r, main+3, B)
 	limit := main - randomBase
-	loc := u(d, 64)
+	size, loc := randomBitmap(d)
 	n := 24 + (limit+7)/8
-	need(u(d, 60) == n && loc+blocks(n) <= limit && limit-loc-blocks(n) < 32, "UDF 空间位图位置错误")
+	need(size == n && loc+blocks(n) <= limit && limit-loc-blocks(n) < 32, "UDF 空间位图位置错误")
 	need(bytes.Equal(read(r, randomBase+loc, n), spaceBitmap(limit, p.Revision, loc)), "UDF 可用空间位图异常")
 	if p.Revision < 0x250 {
 		return

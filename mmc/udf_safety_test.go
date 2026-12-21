@@ -81,7 +81,7 @@ func TestUDFRecordingGuards(t *testing.T) {
 				}
 			case "bitmap", "mirror":
 				at := func(pos, off int) int { return int(binary.LittleEndian.Uint32(m.disk[pos*B+off:])) }
-				addr := 288 + at(s.End-64+3, 64)
+				addr := 288 + at(s.End-64+3, 68)
 				if fault == "mirror" {
 					mf := at(s.End-64+2, 486)
 					addr = 288 + at(288+mf+1, 220)

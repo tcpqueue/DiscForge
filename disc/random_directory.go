@@ -128,8 +128,8 @@ func (p RandomUDF) writeDescriptors(a *writer, hdr []byte, limit, offset, metaFE
 				if rev < 0x200 {
 					copy(b[25:], "+NSR02")
 				}
-				w(b, 60, bitmapBytes)
-				w(b, 64, bitmapPos)
+				w(b, 64, bitmapBytes)
+				w(b, 68, bitmapPos)
 				w(b, 184, 4)
 				w(b, 188, randomBase)
 				w(b, 192, limit)

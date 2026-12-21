@@ -8,19 +8,19 @@ import (
 )
 
 type vat struct {
-	tree                          *udfTreeReader
-	packet                        int
-	spares                        map[int]int
-	revision                      int
-	master                        *mastered102
-	unsupported, recovered        bool
-	protected                     bool
-	base, limit, prev, root, next int
-	recordedEnd, extentBudget     int
-	mapping                       []int
-	identity                      map[*Node]int
-	header                        []byte
-	plain, metadata               bool
+	tree                                 *udfTreeReader
+	packet                               int
+	spares                               map[int]int
+	revision                             int
+	master                               *mastered102
+	unsupported, recovered, importUnsafe bool
+	protected                            bool
+	base, limit, prev, root, next        int
+	recordedEnd, extentBudget            int
+	mapping                              []int
+	identity                             map[*Node]int
+	header                               []byte
+	plain, metadata                      bool
 }
 
 func crc(b []byte) uint16 {
@@ -396,6 +396,16 @@ func readUDFTree(r *udfTreeReader, start, end int, latest bool, l, d []byte, mir
 	if f[442]&3 != 0 || h(f, 440) != v.revision {
 		v.protected = true
 	}
+	if _, importing := r.ReaderAt.(*foreignReader); importing {
+		need(u(f, 448) == 0, "不支持多文件集导入")
+		if u(f, 464) != 0 {
+			need(u(f, 464) == B && h(f, 472) == 0, "系统流目录无效")
+			entry := v.entry(r, u(f, 468), 0)
+			need(h(entry, 0) == 266 && entry[27] == 13 && h(entry, 34)&7 == 3 && u(entry, 136) == 0 && u(entry, 152) == 0 && u(entry, 208) == 0, "系统流目录不受支持")
+			parent := v.payload(r, entry, nil, 0)
+			need(len(parent) == 40 && h(parent, 0) == 257 && good(parent) && parent[18] == 10 && parent[19] == 0, "非空系统流目录不能导入")
+		}
+	}
 	v.root = u(f, 404)
 	seen := map[int]bool{}
 	unique := map[int]bool{}
@@ -409,6 +419,13 @@ func readUDFTree(r *udfTreeReader, start, end int, latest bool, l, d []byte, mir
 			off = 200
 		}
 		v.identity[n] = u(q, off)
+		eaOffset := 112
+		if off == 200 {
+			eaOffset = 136
+		}
+		if u(q, off+4) != 0 || u(q, off+8) != 0 || u(q, eaOffset) != 0 || (off == 200 && u(q, 152) != 0) || h(q, 20) != 4 || (q[27] == 5 && h(q, 48) != 1) || part != 0 || h(q, 34)&(1<<10|1<<11|1<<13) != 0 {
+			v.importUnsafe = true
+		}
 		if h(q, 0) != 261 || u(q, off+4) != 0 || u(q, 168) != 0 || u(q, 112) != 0 || q[27] == 5 && h(q, 48) != 1 || h(q, 20) != 4 || part != 0 {
 			v.unsupported = true
 		}
@@ -442,6 +459,7 @@ func readUDFTree(r *udfTreeReader, start, end int, latest bool, l, d []byte, mir
 			size := (e + 3) &^ 3
 			need(h(b, 36)%4 == 0 && size <= len(b) && size == 16+h(b, 10) && good(b[:size]), "UDF 目录项长度或校验错误")
 			if b[18]&^byte(10) != 0 || h(b, 28) != 0 {
+				v.importUnsafe = true
 				v.unsupported = true
 			}
 			if b[18]&12 == 0 {

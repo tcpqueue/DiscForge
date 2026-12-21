@@ -60,7 +60,7 @@ func commandFailure(op, status byte, sense []byte) error {
 		s.cause = waitSense(sense, "光驱正在处理任务")
 		return s
 	}
-	if op == 0xb6 && status == 2 && key == 5 && (ascq == 0 && (asc == 0x20 || asc == 0x24 || asc == 0x26) || asc == 0x26 && ascq == 1) {
+	if (op == 0xb6 || op == 0xbb) && status == 2 && key == 5 && (ascq == 0 && (asc == 0x20 || asc == 0x24 || asc == 0x26) || asc == 0x26 && ascq == 1) {
 		s.cause = errNoStreaming
 		return s
 	}
@@ -68,6 +68,16 @@ func commandFailure(op, status byte, sense []byte) error {
 }
 
 func (d *Drive) setSpeed(s Status, speed int) error {
+	e := d.requestSpeed(s, speed)
+	if d.AllowAutoSpeed && errors.Is(e, errNoStreaming) {
+		if d.SpeedFallback != nil {
+			d.SpeedFallback()
+		}
+		return nil
+	}
+	return e
+}
+func (d *Drive) requestSpeed(s Status, speed int) error {
 	if speed == 0 {
 		return nil
 	}
@@ -114,7 +124,7 @@ func (d *Drive) setSpeed(s Status, speed int) error {
 	if speed == -2 {
 		rate = 0xffff
 	} else if rate >= 0xffff {
-		return fmt.Errorf("光驱的传统调速命令无法指定 %d×，请选择较低速度或自动", speed)
+		return fmt.Errorf("%w，传统调速命令无法指定 %d×，请选择较低速度或自动", errNoStreaming, speed)
 	}
 	c := []byte{0xbb, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0}
 	be.PutUint16(c[4:], uint16(rate))

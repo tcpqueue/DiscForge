@@ -11,7 +11,7 @@ import (
 )
 
 func (s Status) CanCompact() bool {
-	return s.Random() && !s.BackgroundFormatting() && s.Valid && !s.ReadOnly && s.State == 1 && !s.Open && s.randomUDF != nil && s.Total >= 768
+	return s.Random() && !s.BackgroundFormatting() && s.Valid && !s.ReadOnly && s.State == 1 && !s.Open && s.randomUDF != nil && !s.randomUDF.Foreign() && s.Total >= 768
 }
 func (s Status) RecordedBytes() int64 {
 	if s.Random() && s.Total > 0 {
@@ -105,6 +105,7 @@ func (d *Drive) Compact(s Status, path string, stage *os.File, status func(strin
 	if e != nil {
 		return 0, e
 	}
+	r.payload = nil // Reclaim always uses full readback.
 	if r.plan == nil || int64(r.plan.End)*B != size {
 		return 0, fmt.Errorf("整理计划长度不一致")
 	}

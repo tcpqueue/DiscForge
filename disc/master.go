@@ -17,6 +17,7 @@ func (v *Volume) Standalone() (*Volume, error) {
 	c := v.Clone()
 	c.v, c.random, c.Start, c.End, c.newRevision = nil, nil, 0, 0, v.UDFRevision()
 	c.historyFormat, c.historyEnd, c.historyTrack = "", 0, 0
+	c.bridge, c.bridgeKey = false, [32]byte{}
 	c.detached = true
 	c.Root.Walk(func(n *Node) {
 		n.Original = nil

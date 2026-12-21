@@ -76,6 +76,7 @@ func read(r io.ReaderAt, lba, n int) []byte {
 
 type Extent struct{ LBA, Size int }
 type Node struct {
+	copyReader   io.ReaderAt // source extents when staging a second drive into an existing disc
 	repack       bool
 	draft        *draftPart
 	NewDir       bool
@@ -95,8 +96,11 @@ type Node struct {
 	sourceInfo   os.FileInfo
 }
 type Volume struct {
+	payload                  func(start, blocks int)
+	joliet, rockRidge        bool
 	checkSource              func() error
 	bridge                   bool
+	bridgeKey                [32]byte
 	detached                 bool            // private repack plan, all visible files get new extents
 	Context                  context.Context // nil when the caller has no cancellation scope
 	trackBlock               int             // set only on a private recording clone
@@ -289,6 +293,9 @@ func (n *Node) StreamContext(ctx context.Context, r io.ReaderAt, out io.Writer) 
 	if n.draft != nil {
 		return n.readDraft(ctx, out)
 	}
+	if n.copyReader != nil {
+		r = n.copyReader
+	}
 	if n.Source != "" {
 		f, e := n.openSource()
 		if e != nil {
@@ -390,6 +397,15 @@ func (a *writer) pad(n int) {
 		check(e)
 	}
 }
+
+// WithPayloadObserver reports the absolute sector span of each newly
+// staged file. Layout estimates and references to old data do not fire it.
+func (v *Volume) WithPayloadObserver(f func(start, blocks int)) *Volume {
+	c := *v
+	c.payload = f
+	return &c
+}
+
 func (n *Node) needsData() bool { return !n.Dir && (n.Source != "" || n.Inline != nil || n.repack) }
 func (a *writer) files(v *Volume) {
 	v.Root.Walk(func(n *Node) {
@@ -402,6 +418,9 @@ func (a *writer) files(v *Volume) {
 			check(n.StreamContext(v.Context, v.R, dest))
 			n.digest = hash.Sum(nil)
 			a.pad(n.Size)
+			if v.payload != nil && n.Size > 0 {
+				v.payload(a.pos, blocks(n.Size))
+			}
 		}
 		n.Ext = nil
 		for left := n.Size; left > 0; {
@@ -474,8 +493,8 @@ func (v *Volume) layout(out io.Writer, start, capacity int) int {
 }
 
 func (v *Volume) ValidateLabel() error {
-	if v.Label == "" || len(wide(v.Label)) > 32 || v.Format != "UDF" && len(v.Label) > 32 || v.Format == "UDF" && len(wide(v.Label)) > 30 || strings.ContainsAny(v.Label, "\x00\r\n") {
-		return fmt.Errorf("卷标不能为空。ISO 最多 16 个 UTF-16 单元且不超过 32 字节，UDF 最多 15 个 UTF-16 单元。")
+	if v.Label == "" || len(wide(v.Label)) > 32 || v.Format == "UDF" && len(wide(v.Label)) > 30 || strings.ContainsAny(v.Label, "\x00\r\n") {
+		return fmt.Errorf("卷标不能为空。ISO 最多 16 个 UTF-16 单元，UDF 最多 15 个 UTF-16 单元。")
 	}
 	return nil
 }

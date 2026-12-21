@@ -19,6 +19,7 @@ func (Native) Quiet(p string) (*mmc.Drive, error)        { return mmc.OpenQuiet(
 type Mounts interface {
 	Mount(string, bool) (string, error)
 	Release(string) error
+	PrepareWrite(context.Context, string) error
 	Session(context.Context, string) (string, error)
 }
 type Controller struct {
@@ -50,19 +51,29 @@ func (c Controller) Scan(p string, pathsOnly bool) (paths []string, d *mmc.Drive
 	return
 }
 
+// PrepareWrite is only for a confirmed operation on the target drive.
+func (c Controller) PrepareWrite(ctx context.Context, p string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.Mounts != nil {
+		if err := c.Mounts.PrepareWrite(ctx, p); err != nil {
+			return err
+		}
+	} else if _, native := c.Devices.(Native); native {
+		// The CLI has no GUI-managed mounts.
+		if err := UnmountOptical(ctx, p); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 // Exclusive releases mounts before opening a writable handle. Callers
 // re-probe media and check the saved target under the new handle.
 func (c Controller) Exclusive(ctx context.Context, p string) (*mmc.Drive, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if c.Mounts != nil {
-		if e := c.Release(p); e != nil {
-			return nil, e
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if e := c.PrepareWrite(ctx, p); e != nil {
+		return nil, e
 	}
 	return c.Open(p, true)
 }

@@ -13,6 +13,8 @@ import (
 func both(b []byte, i, n int) { w(b, i, n); be.PutUint32(b[i+4:], uint32(n)) }
 func dual(b []byte, i, n int) { s(b, i, n); be.PutUint16(b[i+2:], uint16(n)) }
 
+const ISORecordingFormat = "ISO9660 + Joliet + Rock Ridge"
+
 type tree struct {
 	planned        map[*Node][]Extent
 	j              bool
@@ -169,14 +171,14 @@ func (t *tree) desc(label string, end int) []byte {
 		copy(b[88:], "%/E")
 		copy(b[40:], wide(label + strings.Repeat(" ", 16))[:32])
 	} else {
-		for i, c := range []byte(strings.ToUpper(label)) {
+		for i, c := range []rune(strings.ToUpper(label)) {
 			if i >= 32 {
 				break
 			}
 			if c > 127 {
 				c = '_'
 			}
-			b[40+i] = c
+			b[40+i] = byte(c)
 		}
 	}
 	both(b, 80, end)
@@ -347,20 +349,26 @@ func openISO(r io.ReaderAt, start, end int, rr *bool) (v *Volume, err error) {
 	v = New("ISO", "")
 	v.R = r
 	v.Start = start
-	var desc []byte
+	var desc, primary []byte
 	j := false
 	for i := 16; i < 80 && start+i < end; i++ {
 		b := read(r, start+i, B)
 		if string(b[1:6]) != "CD001" || b[0] == 255 {
 			break
 		}
-		if b[0] == 1 {
+		if b[0] == 1 && primary == nil {
+			primary = b
 			desc = b
 		}
-		if rr == nil && b[0] == 2 && string(b[88:90]) == "%/" {
-			desc = b
-			j = true
-			break
+		if b[0] == 2 && string(b[88:90]) == "%/" && (b[90] == '@' || b[90] == 'C' || b[90] == 'E') && h(b, 128) == B {
+			v.joliet = true
+			if rr == nil {
+				desc = b
+				j = true
+			}
+			if primary != nil {
+				break
+			}
 		}
 	}
 	need(desc != nil && h(desc, 128) == B, "无有效 ISO9660 目录")
@@ -374,6 +382,7 @@ func openISO(r io.ReaderAt, start, end int, rr *bool) (v *Volume, err error) {
 		v.End += start
 	}
 	need(v.End >= start+17 && v.End <= end, "ISO 卷长度异常")
+	v.rockRidge = detectRockRidge(r, primary, v.End)
 	seen := map[int]bool{}
 	budget := 128 << 20
 	var walk func(*Node, int, int, int)
@@ -409,6 +418,7 @@ func openISO(r io.ReaderAt, start, end int, rr *bool) (v *Volume, err error) {
 			} else {
 				if long := rrInfo(r, q[33+z+(1-z%2):], 0, &budget, &modified, v.End, new(bool)); long != "" {
 					a = long
+					v.rockRidge = true
 					if rr != nil {
 						*rr = true
 					}
@@ -440,4 +450,76 @@ func openISO(r io.ReaderAt, start, end int, rr *bool) (v *Volume, err error) {
 	}
 	walk(v.Root, u(desc, 158), u(desc, 166), 0)
 	return
+}
+
+// Joliet and Rock Ridge use different directory trees. Check the primary
+// root's SUSP records even when the displayed file names come from Joliet.
+// A missing or unreadable optional extension must not hide a valid volume.
+func detectRockRidge(r io.ReaderAt, p []byte, end int) bool {
+	if p == nil || h(p, 128) != B || p[156] < 34 || u(p, 166) < 41 {
+		return false
+	}
+	root := u(p, 158)
+	if root <= 0 || root >= end {
+		return false
+	}
+	var sector [B]byte
+	if n, e := r.ReadAt(sector[:], int64(root)*B); e != nil || n != B {
+		return false
+	}
+	n := int(sector[0])
+	if n < 41 || sector[32] != 1 || sector[33] != 0 {
+		return false
+	}
+	tail := sector[34:n]
+	if !bytes.HasPrefix(tail, []byte{'S', 'P', 7, 1, 190, 239}) {
+		return false
+	}
+	for depth := 0; depth <= 4; depth++ {
+		var ce []byte
+		for len(tail) >= 4 {
+			size := int(tail[2])
+			if size < 4 || size > len(tail) || tail[3] != 1 {
+				return false
+			}
+			b := tail[:size]
+			switch string(b[:2]) {
+			case "ER":
+				if size >= 8 && 8+int(b[4]) <= size {
+					id := string(b[8 : 8+int(b[4])])
+					if id == "RRIP_1991A" || id == "IEEE_P1282" || id == "IEEE_1282" {
+						return true
+					}
+				}
+			case "RR":
+				if size == 5 {
+					return true
+				}
+			case "PX":
+				if size == 36 || size == 44 {
+					return true
+				}
+			case "ST":
+				tail = nil
+				continue
+			case "CE":
+				if size == 28 {
+					ce = b
+				}
+			}
+			tail = tail[size:]
+		}
+		if ce == nil || depth == 4 {
+			return false
+		}
+		at, off, count := u(ce, 4), u(ce, 12), u(ce, 20)
+		if off >= B || count <= 0 || count > 65536 || at > end-blocks(off+count) {
+			return false
+		}
+		tail = make([]byte, count)
+		if n, e := r.ReadAt(tail, int64(at)*B+int64(off)); e != nil || n != len(tail) {
+			return false
+		}
+	}
+	return false
 }

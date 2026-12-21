@@ -8,10 +8,11 @@ import (
 )
 
 type Preferences struct {
-	Rate, Sort             int
-	Reverse, Verify, Eject bool
-	Width, Height          int
-	Stage                  string
+	AllowAutoSpeed, QuickVerify bool
+	Rate, Sort                  int
+	Reverse, Verify, Eject      bool
+	Width, Height               int
+	Stage                       string
 }
 
 func defaults() Preferences { return Preferences{Verify: true, Eject: true} }

@@ -8,7 +8,7 @@ import (
 // Page 2Ah byte 3 bit 2 advertises Test Write; page 05h byte 2 bit 4
 // controls it. Never infer simulation from the success of MODE SELECT.
 func (d *Drive) page(code byte) ([]byte, error) {
-	b, e := d.get(0x5a, 8, int(code)<<24, 256)
+	b, e := d.modeSense(code, 256)
 	if e != nil {
 		return nil, e
 	}

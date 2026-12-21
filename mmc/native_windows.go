@@ -1,6 +1,7 @@
 package mmc
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"runtime"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var kernel = syscall.NewLazyDLL("kernel32.dll")
@@ -157,6 +160,19 @@ func cdTarget(name string) string {
 	return strings.ToLower(p)
 }
 
+// Only an invalid file object at the class lock qualifies for IMAPI2.
+// Never retry failed commands or a rejected volume lock on a second path.
+func recorderForLockError(err error, id []byte, target string) (uint32, bool) {
+	if err != windows.ERROR_INVALID_HANDLE || len(id) != 12 || binary.LittleEndian.Uint32(id) != 2 {
+		return 0, false
+	}
+	num := binary.LittleEndian.Uint32(id[4:])
+	if num > 255 || !strings.EqualFold(target, fmt.Sprintf("\\Device\\CdRom%d", num)) {
+		return 0, false
+	}
+	return num, true
+}
+
 func openOpticalHandle(path string, write bool) (*Drive, error) {
 	letter := opticalPath(path)
 	if !letter && (!isCDName(path) || cdTarget(path) == "" || !strings.EqualFold(cdTarget(path), "\\Device\\"+path)) {
@@ -170,7 +186,8 @@ func openOpticalHandle(path string, write bool) (*Drive, error) {
 	var n uint32
 	var id [12]byte
 	e = syscall.DeviceIoControl(h, 0x2d1080, nil, 0, &id[0], 12, &n, nil)
-	if e == nil && (n < 12 || id[0] != 2 || id[1] != 0 || id[2] != 0 || id[3] != 0) || e != nil && !letter {
+	verified := e == nil && n == 12
+	if e == nil && (!verified || binary.LittleEndian.Uint32(id[:]) != 2) || e != nil && !letter {
 		syscall.CloseHandle(h)
 		return nil, fmt.Errorf("设备类型并非可确认的光驱")
 	}
@@ -178,13 +195,13 @@ func openOpticalHandle(path string, write bool) (*Drive, error) {
 	query[0] = 1 // StorageAdapterProperty
 	limit := 0
 	if syscall.DeviceIoControl(h, 0x2d1400, &query[0], 12, &desc[0], 64, &n, nil) == nil && n >= 12 {
-		limit = int(uint32(desc[8]) | uint32(desc[9])<<8 | uint32(desc[10])<<16 | uint32(desc[11])<<24)
+		limit = int(binary.LittleEndian.Uint32(desc[8:]))
 	}
 	if write {
 		for _, code := range []uint32{0x90018, 0x90020} {
 			if e = syscall.DeviceIoControl(h, code, nil, 0, nil, 0, &n, nil); e != nil {
 				syscall.CloseHandle(h)
-				return nil, e
+				return nil, fmt.Errorf("无法锁定或卸载光盘卷，请关闭正在使用该盘的程序后重试：%w", e)
 			}
 		}
 		// ExclusiveAccessLockDevice without IGNORE_VOLUME. The OS releases
@@ -195,6 +212,14 @@ func openOpticalHandle(path string, write bool) (*Drive, error) {
 		e = syscall.DeviceIoControl(h, 0x2c05c, &lock[0], 72, nil, 0, &n, nil)
 		if e != nil && e != syscall.Errno(1) && e != syscall.Errno(50) {
 			syscall.CloseHandle(h)
+			if verified && e == windows.ERROR_INVALID_HANDLE {
+				target := cdTarget(path)
+				number, ok := recorderForLockError(e, id[:], target)
+				if !ok {
+					return nil, fmt.Errorf("无法核对光驱编号，请刷新后重试")
+				}
+				return openRecorder(path, target, number, limit)
+			}
 			return nil, fmt.Errorf("光驱独占锁失败：%w", e)
 		}
 	}

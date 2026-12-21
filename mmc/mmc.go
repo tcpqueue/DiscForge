@@ -31,12 +31,23 @@ func (e *shortTable) Error() string {
 
 var be = binary.BigEndian
 
+// An alternate transport owns its exclusive lock until close. All calls,
+// including tray release and close, are serialized by Drive.mu.
+type commandSession interface {
+	send(cdb, data []byte, out bool) error
+	close() error
+}
+
 type Drive struct {
+	AllowAutoSpeed           bool
+	QuickVerify              bool
+	SpeedFallback            func()
 	Context                  context.Context
 	OnPhase                  func(transfer.Phase) error
-	mu                       sync.Mutex // owns the native descriptor during each command and Close
+	mu                       sync.Mutex // owns the descriptor or session during each command and Close
 	closed, locked, released bool
 	maxTransfer              int
+	session                  commandSession
 	File                     *os.File
 	Path                     string
 	write                    bool
@@ -58,6 +69,9 @@ func (d *Drive) Close() error {
 	var e error
 	if d.locked {
 		e = d.commandLocked(removal(false), nil, false)
+	}
+	if d.session != nil {
+		return errors.Join(e, d.session.close())
 	}
 	if d.File != nil {
 		return errors.Join(e, d.File.Close())
@@ -81,8 +95,7 @@ func (d *Drive) canWrite() bool {
 func (d *Drive) protectTray() (*Drive, error) {
 	if d.canWrite() {
 		if e := d.cmd(removal(true), nil, false); e != nil {
-			d.Close()
-			return nil, fmt.Errorf("无法锁定光盘，已停止操作：%w", e)
+			return nil, errors.Join(fmt.Errorf("无法锁定光盘，已停止操作：%w", e), d.Close())
 		}
 		d.locked = true
 	}
@@ -110,6 +123,9 @@ func (d *Drive) commandLocked(c, b []byte, out bool) error {
 	if d.mock != nil {
 		return d.mock(c, b, out)
 	}
+	if d.session != nil {
+		return d.session.send(c, b, out)
+	}
 	return d.send(c, b, out)
 }
 
@@ -128,6 +144,8 @@ func checkTransfer(op byte, b []byte, n int, out bool) error {
 		case 0x43:
 			min = 4
 		case 0x23:
+			min = 4
+		case 0x1a:
 			min = 4
 		case 0x5a:
 			min = 8
@@ -162,6 +180,10 @@ func checkTransfer(op byte, b []byte, n int, out bool) error {
 	case 0x43:
 		if int(be.Uint16(b))+2 > n {
 			return &shortTable{int(be.Uint16(b)) + 2}
+		}
+	case 0x1a:
+		if int(b[0])+1 > n || int(b[0]) < 3 {
+			return fmt.Errorf("旧式模式页被截断")
 		}
 	case 0x5a:
 		i := 8 + int(be.Uint16(b[6:]))
@@ -261,10 +283,22 @@ func (d *Drive) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
+// BackgroundState is the two-bit BG Format Status from READ DISC INFORMATION.
+type BackgroundState byte
+
+const (
+	BackgroundNone BackgroundState = iota
+	BackgroundPaused
+	BackgroundRunning
+	BackgroundComplete
+)
+
 type Status struct {
+	CheckBlank                                             bool
 	randomUDF                                              *disc.RandomUDF
 	Unformatted                                            bool
-	background                                             byte
+	Background                                             BackgroundState
+	dvdHeader                                              [32]byte
 	Total                                                  int
 	ReadOnly                                               bool
 	Profile, State, Session, Track, Start, End, Next, Free int
@@ -277,6 +311,12 @@ func (s Status) String() string {
 	p := map[int]string{0x12: "DVD-RAM", 0x15: "DVD-R DL", 0x2b: "DVD+R DL", 0x1b: "DVD+R", 0x1a: "DVD+RW", 0x2a: "DVD+RW DL", 0x11: "DVD-R", 0x13: "DVD-RW", 0x14: "DVD-RW", 8: "CD-ROM", 9: "CD-R", 10: "CD-RW", 0x10: "DVD-ROM", 0x41: "BD-R", 0x43: "BD-RE"}[s.Profile]
 	if p == "" {
 		p = fmt.Sprintf("MMC %04x", s.Profile)
+	}
+	if s.BackgroundFormatting() {
+		if s.Background == BackgroundPaused {
+			return p + " · 后台格式化已暂停"
+		}
+		return p + " · 后台格式化进行中"
 	}
 	if s.Unformatted {
 		return p + " · 尚未格式化"
@@ -326,7 +366,7 @@ func (d *Drive) Probe() (s Status, err error) {
 	if e != nil {
 		return d.readonly(s.Profile, e)
 	}
-	s.background = info[7] & 3
+	s.Background = BackgroundState(info[7] & 3)
 	s.State = int(info[2] & 3)
 	s.Session = int(info[2] >> 2 & 3)
 	s.Track = int(info[6]) + 256*int(info[11])
@@ -486,7 +526,7 @@ func (d *Drive) Burn(expect Status, f *os.File, final bool, speed int, progress 
 func (d *Drive) BurnVerified(expect Status, f *os.File, final bool, speed int, verify bool, progress func(string)) error {
 	return d.burnVerified(expect, f, final, speed, verify, progress, nil, nil)
 }
-func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, verify bool, progress func(string), prepared *[32]byte, trial *trialMode) error {
+func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, verify bool, progress func(string), prepared *Recording, trial *trialMode) error {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -541,10 +581,20 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 			return e
 		}
 		if prepared != nil {
-			expected = *prepared
+			expected = prepared.digest
 		} else if expected, e = trackDigest(f, stat.Size()); e != nil {
 			return e
 		}
+	}
+	sample := d.samples(prepared)
+	verifyName := sample.name()
+	var sent hash.Hash
+	if len(sample) > 0 {
+		sent = sha256.New()
+		expected = prepared.digest
+	}
+	if e = d.checkReadyForRecording(s); e != nil {
+		return e
 	}
 	if e = d.CheckRecordingMode(s); e != nil {
 		return e
@@ -581,6 +631,9 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 			return e
 		}
 
+		if sent != nil {
+			sent.Write(b)
+		}
 		if e = d.writeBlocks(s.Next+n, b); e != nil {
 			return fmt.Errorf("写入扇区 %d 失败，可能已部分写入：%w", s.Next+n, e)
 		}
@@ -595,6 +648,9 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 	progress("正在同步光驱缓存，请勿断电")
 	if e = d.cmd([]byte{0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0}, nil, false); e != nil {
 		return e
+	}
+	if sent != nil && !bytes.Equal(sent.Sum(nil), expected[:]) {
+		return fmt.Errorf("写入数据与原始计划不同，已停止操作")
 	}
 	if trial != nil {
 		q, err := d.Probe()
@@ -622,7 +678,7 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 		return fmt.Errorf("写入已结束，未回读校验：%w", e)
 	}
 	last = transfer.Sampler{}
-	d.transfer("正在回读校验光盘", 0, count, &last, progress, 0)
+	d.transfer(verifyName, 0, count, &last, progress, 0)
 	if _, e = f.Seek(0, 0); e != nil {
 		return e
 	}
@@ -635,28 +691,31 @@ func (d *Drive) burnVerified(expect Status, f *os.File, final bool, speed int, v
 		if _, e = io.ReadFull(f, b); e != nil {
 			return e
 		}
-		if _, e = d.ReadAt(got, int64(s.Next+n)*B); e != nil {
-			return fmt.Errorf("已写入，回读失败：%w", e)
-		}
-		if !bytes.Equal(b, got) {
-			return fmt.Errorf("已写入，回读不匹配：%d", s.Next+n)
-		}
-		if original != nil {
-			hash.Write(got)
-			if n <= 16 && n+blocks >= 19 {
+		if sample.required(s.Next+n, blocks) {
+			if _, e = d.ReadAt(got, int64(s.Next+n)*B); e != nil {
+				return fmt.Errorf("已写入，回读失败：%w", e)
+			}
+			if !bytes.Equal(b, got) {
+				return fmt.Errorf("已写入，回读不匹配：%d", s.Next+n)
+			}
+			if original != nil && n <= 16 && n+blocks >= 19 {
 				verified = append([]byte(nil), got[(16-n)*B:(19-n)*B]...)
 			}
 		}
-		d.transfer("正在回读校验光盘", n+blocks, count, &last, progress, 0)
+		if original != nil || sent != nil {
+			hash.Write(b)
+		}
+		d.transfer(verifyName, n+blocks, count, &last, progress, 0)
+	}
+	if (original != nil || sent != nil) && !bytes.Equal(hash.Sum(nil), expected[:]) {
+		return fmt.Errorf("校验数据与原始计划不同，已停止操作")
 	}
 	if s.Random() && s.Next > 0 {
 		if e = d.enter(transfer.Finalizing); e != nil {
 			return e
 		}
 		progress("校验完成，切换 ISO 目录")
-		if !bytes.Equal(hash.Sum(nil), expected[:]) {
-			return fmt.Errorf("校验数据与原始计划不同，未切换目录")
-		}
+
 		return d.commitISO(f, s, stat, original, verified)
 	}
 	return nil
@@ -719,7 +778,7 @@ func (d *Drive) RecordedEnd(track, start int) (int, error) {
 	if e != nil {
 		return 0, e
 	}
-	if (int(t[2]) != 0 && int(t[2]) != track) || int(be.Uint32(t[8:])) != start || t[6]&64 != 0 {
+	if (int(t[2]) != 0 && int(t[2]) != track) || int(be.Uint32(t[8:])) != start || t[5]&trackDamage != 0 || t[6]&64 != 0 {
 		return 0, fmt.Errorf("轨道起点或状态不匹配")
 	}
 	end := start + int(be.Uint32(t[24:]))

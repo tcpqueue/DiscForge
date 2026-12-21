@@ -5,8 +5,9 @@ import (
 	"fmt"
 )
 
-func releaseMounted()               {}
-func releaseForDevice(string) error { return nil }
+func prepareWrite(ctx context.Context, _ string) error { return ctx.Err() }
+func releaseMounted()                                  {}
+func releaseForDevice(string) error                    { return nil }
 func mount(p string, unmount bool) (string, error) {
 	if unmount {
 		return "Windows 由系统管理挂载。可使用弹出按钮。", nil

@@ -208,16 +208,7 @@ func copyDrive() {
 		}
 		target := path
 		items = append(items, command{"复制到 " + target + "  " + models[target], func() {
-			if !confirm(fmt.Sprintf("从 %s 复制到 %s 的空白盘。\n重新刻录当前可见目录（%s），不复制启动区、音轨、已隐藏内容或历史会话。目标盘保持开放并回读校验。", dev, target, vol.FormatName())) {
-				return
-			}
-			opt := app.WriteOptions{Target: target, Source: dev, Progress: reportProgress, WriteProgress: reportWriteProgress, Temp: storage.PreferredStage(preferences.Stage), CheckSource: ensureSource, Speed: []int{0, -1, -2, 2, 4, 8, 16}[prefs.rate]}
-			task("正在检查第二台光驱…", func() error {
-				if e := ensureSource(); e != nil {
-					return e
-				}
-				return backend.Record(running, vol, opt)
-			}, func() { message("双光驱复制完成，目标盘已回读校验。") })
+			inspectCopy(target)
 		}})
 	}
 	if len(items) == 0 {
@@ -225,4 +216,71 @@ func copyDrive() {
 		return
 	}
 	menu(items...)
+}
+
+// Inspect without unmounting. Only the second, explicitly confirmed task
+// can request exclusive access to the destination.
+func inspectCopy(path string) {
+	source, src := dev, vol
+	var dst app.CopyTarget
+	task("正在检查目标光盘…", func() error {
+		if e := ensureSource(); e != nil {
+			return e
+		}
+		if src.Mixed || src.Partial || src.Recovered() || len(src.Root.Kids) == 0 {
+			return fmt.Errorf("请选择完整且非空的来源光盘")
+		}
+		var e error
+		dst, e = backend.InspectCopyTarget(running.Context(), path)
+		return e
+	}, func() {
+		if closing || hiddenWait || source != dev || src != vol {
+			return
+		}
+		s := dst.Medium
+		opt := app.WriteOptions{
+			Target: path, Source: source, CopyTarget: &dst, Append: s.State != 0,
+			Progress: reportProgress, WriteProgress: reportWriteProgress,
+			Temp: storage.PreferredStage(preferences.Stage), CheckSource: ensureSource,
+			Speed:          []int{0, -1, -2, 2, 4, 8, 16}[prefs.rate],
+			AllowAutoSpeed: preferences.AllowAutoSpeed,
+			SpeedFallback:  func() { post("光驱不支持指定速度，已改用光驱默认速度") },
+		}
+		if !opt.Append && s.BluRay() && src.UDFRevision() != 0x250 {
+			choice := alarm("蓝光目标盘", fmt.Sprintf("建议使用 UDF 2.50。\n高级选项将沿用来源格式（%s），其他设备可能无法读取。", src.FormatName()), "UDF 2.50", "高级选项", "取消")
+			if choice != 1 && choice != 2 {
+				return
+			}
+			opt.AllowNonstandardBD = choice == 2
+		}
+		rev := dst.CopyRevision(src, opt.AllowNonstandardBD)
+		format := "ISO9660 + Joliet + Rock Ridge"
+		if rev != 0 {
+			format = disc.RevisionName(rev)
+		}
+		msg := fmt.Sprintf("来源  %s  %s\n目标  %s  %s\n", source, src.FormatName(), path, s.String())
+		if opt.Append {
+			msg += fmt.Sprintf("向 %q 追加，沿用 %s。\n同名文件夹会合并，遇到重名文件会停止，不覆盖。", dst.Label, dst.Format)
+		} else {
+			msg += "写入空白盘，使用 " + format + "。"
+		}
+		if s.CheckBlank {
+			msg += "\n写入前会检查全盘，检测到已有数据将停止。"
+		}
+		if s.ForeignUDF() {
+			msg += "\n将先核验空白区，校验通过后切换为映刻管理的 UDF 目录。请先备份。"
+		}
+		if s.BackgroundFormatting() {
+			msg += "\n后台格式化仍在进行，请勿退盘或断电。"
+		}
+		if s.NonStandardBD(rev) {
+			msg += "\n高级选项仅限本次复制。蓝光推荐 UDF 2.50，当前版本可能无法在其他设备读取。"
+			opt.AllowNonstandardBD = true
+		}
+		msg += "\n\n只复制可见文件，不复制启动区、音轨或历史会话。目标盘不封盘，写入后逐扇区回读校验。"
+		if !confirm(msg) || closing || hiddenWait {
+			return
+		}
+		task("正在准备双光驱复制…", func() error { return backend.Record(running, src, opt) }, func() { message("双光驱复制完成，目标盘已回读校验。") })
+	})
 }

@@ -76,7 +76,7 @@ func TestAuditDVDBackground(t *testing.T) {
 			return nil
 		}
 		s, e := d.Probe()
-		if e != nil || s.Writable() == nil || s.CanCompact() {
+		if e != nil || (s.Writable() == nil) != (bg == 2) || s.CanCompact() {
 			t.Fatal(e, s)
 		}
 		want := 0

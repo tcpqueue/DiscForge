@@ -1,8 +1,27 @@
 # 映刻 DiscForge 验证范围
 
+## 1.2.5 兼容性测试版
+
+在 Windows 11 x64 上运行标准及旧系统兼容构建，并在银河麒麟 V10 x86_64、V10 SP1 x86_64 和 V10 SP1 ARM64 虚拟机中运行以下六组模拟测试。ARM64 运行选定测试。光驱命令由内存设备应答，写入数据均为测试数据。
+
+| 测试 | 用例数 | 检查内容 |
+|---|---:|---|
+| TestUDFMediaMatrix | 91 | 13 种介质模式 × 7 种文件系统选择，含多次写入 |
+| TestRunningDVDMatrix | 35 | 7 种格式 × 后台运行、转完成、暂停、未就绪和换盘 |
+| TestThirdPartyMatrix | 20 | 5 种随机写入模式 × 4 种第三方 UDF 版号，连续两次追加 |
+| TestBlankRecheckMatrix | 100 | 已记录状态、全零盘、写保护、隐藏数据、探测与读取错误 |
+| TestDiscCopyMatrix | 98 | 7 种源格式 × 7 种目标格式 × 两种目标盘模式 |
+| TestQuickReadback | 29 | 抽检范围、完整回读边界、临时数据变动和故障注入 |
+
+第三方样本由 mkudffs 和 Linux UDF 驱动生成。每套麒麟虚拟机用内核只读挂载四个版号首次和第二次追加后的 8 张镜像，核对原内嵌文件、跨扇区文件及新增文件。Windows 生成的 8 张镜像另由 WSL 的 Linux 内核回读。没有在 Windows 宿主机装载镜像。没有使用实体光盘写入，也没有验证 Windows 实时文件系统创建的所有布局。
+
+ISO 格式名使用 genisoimage 制作的四种扩展组合检查，原生界面另检查映刻新建镜像重新打开后的完整名称。旧版随机卷位图偏移使用模拟样本回归，修正依据为 [Linux UDF 的分区头定义](https://github.com/torvalds/linux/blob/master/fs/udf/ecma_167.h#L425-L432)。顺序桥接追加使用内存模拟的未保护卷，带保护标记的原始样本仍只读。
+
 ## 1.2.4 专项回归
 
 - `TestRepeatedProgressSamples` 模拟连续 95 秒的相同状态，检查未知总量、零进度和非零进度的重复上报不会刷新测速时间。
+- `TestRecordedDVDBackground` 模拟已有文件的 DVD+RW，检查仅发送一次恢复命令，验证已完成、换盘、取消、只读和布局异常等情况。`TestBackgroundOffer` 和 Windows 的 `TestWindowDPI` 检查弹窗触发条件、默认按钮和待刻录项目保留。
+- `TestOpticalMountSelection` 和 `TestOpticalUnmountBeforeWrite` 检查麒麟刻录前选择目标挂载点、设备占用、授权失败、取消、重新挂载及重复卸载。
 - `TestWindowDPI` 在 Windows 桌面上模拟 90 秒以上无进展，检查 DVD+RW 后台格式化、等待光驱就绪和格式化进度停滞时的提示。麒麟 `--smoke` 也检查零进度告警和进度恢复后的提示清除。测试使用模拟时间，无需擦除实体光盘。
 - `TestWriteSpeedReporter` 使用可控时钟核对命令行的速度、倍速、每秒输出限制、完成行、阶段切换与重新采样。
 - [1.2.4 组合测试记录](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.4/DiscForge-1.2.4-matrix.csv)列出两套 Windows 测试构建和三套麒麟虚拟机的验证结果。

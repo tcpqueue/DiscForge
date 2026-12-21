@@ -85,12 +85,20 @@ func waitSense(s []byte, msg string) *driveWait {
 	return &driveWait{msg, progress}
 }
 func (d *Drive) waitMaintenance(s Status, blank bool, report func(string), deadline time.Time, interval time.Duration) error {
+	return d.waitResult(s, blank, report, deadline, interval, nil)
+}
+func (d *Drive) waitResult(s Status, blank bool, report func(string), deadline time.Time, interval time.Duration, result *Status) error {
 	stage := "正在格式化光盘"
 	if blank {
 		stage = "正在擦除光盘"
+	} else if s.BackgroundFormatting() {
+		stage = "正在继续 DVD+RW 后台格式化"
 	}
 	for time.Now().Before(deadline) {
 		if e := transfer.Err(d.Context); e != nil {
+			if s.BackgroundFormatting() {
+				return fmt.Errorf("已停止等待，光驱可能仍在后台格式化，请勿断电、退盘或重复操作：%w", e)
+			}
 			return fmt.Errorf("已停止等待，硬件可能仍在格式化或擦除，请勿断电、退盘或重复操作：%w", e)
 		}
 		e := d.Ready()
@@ -100,12 +108,17 @@ func (d *Drive) waitMaintenance(s Status, blank bool, report func(string), deadl
 				if err != nil {
 					return err
 				}
-				switch info[7] & 3 {
-				case 2:
+				switch BackgroundState(info[7] & 3) {
+				case BackgroundRunning:
+					// Explicit resume may return as soon as the drive is ready and
+					// the existing directory can be checked. Erase still waits.
+					if result != nil && !s.Unformatted {
+						break
+					}
 					report("正在后台格式化 DVD+RW，请勿断电")
 					time.Sleep(interval)
 					continue
-				case 3:
+				case BackgroundComplete:
 				default:
 					return fmt.Errorf("光驱未确认 DVD+RW 后台格式化完成，停止操作")
 				}
@@ -113,6 +126,16 @@ func (d *Drive) waitMaintenance(s Status, blank bool, report func(string), deadl
 			q, err := d.Probe()
 			if err != nil {
 				return fmt.Errorf("操作后无法复查光盘：%w", err)
+			}
+			if !blank && s.BackgroundFormatting() {
+				// Restarting an interrupted format is expected to preserve recorded data.
+				if !s.sameDVDLayout(q) || q.Background == BackgroundRunning && q.Writable() != nil {
+					return fmt.Errorf("后台格式化结束，但无法核对原盘布局。请刷新检查，暂勿写入")
+				}
+				if result != nil {
+					*result = q
+				}
+				return nil
 			}
 			if q.Profile != s.Profile || q.ReadOnly || q.Unformatted || q.BackgroundFormatting() || q.Open ||
 				blank && (q.State != 0 || !q.Valid) || !blank && q.Total < 320 {
@@ -145,7 +168,7 @@ func (d *Drive) waitMaintenance(s Status, blank bool, report func(string), deadl
 // Quick Grow Last Border (13h) to initialize a new volume.
 func formatDescriptor(s Status, f []byte) ([]byte, error) {
 	choices := map[int][]byte{0x12: {0}, 0x13: {0x10, 0, 0x15}, 0x1a: {0x26}, 0x43: {0x30}}
-	if len(f) < 12 || int(f[3])+4 > len(f) || f[3]%8 != 0 || (f[8]&3 != 1 && !(s.Profile == 0x1a && s.background == 1 && f[8]&3 == 2)) {
+	if len(f) < 12 || int(f[3])+4 > len(f) || f[3]%8 != 0 || (f[8]&3 != 1 && !(s.Profile == 0x1a && s.Background == BackgroundPaused && f[8]&3 == 2)) {
 		return nil, fmt.Errorf("格式容量或当前介质状态异常")
 	}
 	for _, typ := range choices[s.Profile] {
@@ -159,7 +182,7 @@ func formatDescriptor(s Status, f []byte) ([]byte, error) {
 			arg[8] = typ << 2
 			if typ == 0x26 {
 				arg[9], arg[10], arg[11] = 0, 0, 0
-				if s.background == 1 {
+				if s.Background == BackgroundPaused {
 					arg[11] = 1
 				}
 			}
@@ -169,11 +192,38 @@ func formatDescriptor(s Status, f []byte) ([]byte, error) {
 	return nil, fmt.Errorf("光驱没有提供安全的初始化格式，不使用扩展边界命令")
 }
 
+// ResumeBackground only authorizes the DVD+RW restart command. It cannot
+// fall through to initialization or erase if the disc changed during consent.
+func (d *Drive) ResumeBackground(expect Status, report func(string)) (Status, error) {
+	var result Status
+	if !d.canWrite() || !expect.CanResumeBackground() {
+		return result, fmt.Errorf("无法继续后台格式化，请重新检测 DVD+RW")
+	}
+	if e := transfer.Err(d.Context); e != nil {
+		return result, e
+	}
+	s, e := d.Probe()
+	if e != nil {
+		return result, e
+	}
+	if !s.CanResumeBackground() || !s.sameTarget(expect) {
+		return result, ErrMediumChanged
+	}
+	if report == nil {
+		report = func(string) {}
+	}
+	e = d.issueFormat(s, report, &result)
+	return result, e
+}
+
 func (d *Drive) format(s Status, report func(string)) error {
+	return d.issueFormat(s, report, nil)
+}
+func (d *Drive) issueFormat(s Status, report func(string), result *Status) error {
 	if s.Profile == 0x2a {
 		return fmt.Errorf("双层 DVD+RW 请先用光驱厂商工具格式化")
 	}
-	if s.Profile == 0x1a && s.background == 2 {
+	if s.Profile == 0x1a && s.Background == BackgroundRunning {
 		if e := d.enter(transfer.Maintenance); e != nil {
 			return e
 		}
@@ -187,12 +237,22 @@ func (d *Drive) format(s Status, report func(string)) error {
 	if e != nil {
 		return e
 	}
+	if (result != nil || s.BackgroundFormatting()) && (!s.CanResumeBackground() || arg[8] != 0x26<<2 || arg[9] != 0 || arg[10] != 0 || arg[11] != 1) {
+		return fmt.Errorf("未能确认 DVD+RW 后台格式化恢复指令，已停止操作")
+	}
 	if e = d.enter(transfer.Maintenance); e != nil {
 		return e
 	}
-	report("格式化介质，请勿中断供电")
+	if s.BackgroundFormatting() {
+		report("正在继续 DVD+RW 后台格式化，请勿退盘或断电")
+	} else {
+		report("格式化介质，请勿中断供电")
+	}
+	if e = transfer.Err(d.Context); e != nil {
+		return e
+	}
 	if e = d.cmd([]byte{4, 0x11, 0, 0, 0, 0}, arg, true); e != nil {
 		return e
 	}
-	return d.waitMaintenance(s, false, report, time.Now().Add(4*time.Hour), time.Second)
+	return d.waitResult(s, false, report, time.Now().Add(4*time.Hour), time.Second, result)
 }
