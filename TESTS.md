@@ -1,6 +1,8 @@
 # 映刻 DiscForge 验证范围
 
-## 1.2.5 兼容性测试版
+## 1.2.5 光盘兼容性回归
+
+[1.2.5 组合测试记录](https://github.com/tcpqueue/DiscForge/releases/download/v1.2.5/DiscForge-1.2.5-matrix.csv)列出 91 种介质与格式组合的模拟结果。
 
 在 Windows 11 x64 上运行标准及旧系统兼容构建，并在银河麒麟 V10 x86_64、V10 SP1 x86_64 和 V10 SP1 ARM64 虚拟机中运行以下六组模拟测试。ARM64 运行选定测试。光驱命令由内存设备应答，写入数据均为测试数据。
 
